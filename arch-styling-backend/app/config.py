@@ -195,6 +195,21 @@ TRACING_TOLERANCE = {"green_mm": float(os.getenv("ARCH_TRACE_GREEN_MM", "1.5")),
                      "red_mm": float(os.getenv("ARCH_TRACE_RED_MM", "2.5")),
                      "hold_ms": int(os.getenv("ARCH_TRACE_HOLD_MS", "200"))}
 PRIVACY_POLICY_URL = os.getenv("ARCH_PRIVACY_POLICY_URL", "https://cbygroyals.com/privacy")
+# Client review 1 (29 Nov 2026): Terms of Use opens the website, like Privacy.
+TERMS_URL = os.getenv("ARCH_TERMS_URL", "https://cbygroyals.com/terms")
+
+# ------------------------------------------------------- designed emails
+# The client's 30 HTML + text templates live in 06-emails/ (client review 1:
+# emails were plain text with no logo, button or footer).
+EMAIL_DIR = ROOT / "06-emails"
+_WEB_BASE = PUBLIC_BASE_URL or "http://127.0.0.1:8000"
+# Folder that serves arch-monogram-email.png. Must be HTTPS once the domain is live.
+EMAIL_ASSET_BASE_URL = os.getenv("ARCH_EMAIL_ASSET_BASE_URL", f"{_WEB_BASE}/email-assets").rstrip("/")
+# Links that open the app (universal / app links, web page fallback).
+APP_OPEN_URL = os.getenv("ARCH_APP_OPEN_URL", f"{_WEB_BASE}/open")
+SIGNIN_URL = os.getenv("ARCH_SIGNIN_URL", f"{_WEB_BASE}/signin")
+# Postal address in every email footer. Supplied by the business owner.
+LEGAL_ADDRESS = os.getenv("ARCH_LEGAL_ADDRESS", "")
 
 # ------------------------------------------------------ rate limits (F19)
 # Per client and per key, in one process. Moves to Redis with M0.

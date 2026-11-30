@@ -180,8 +180,10 @@ def _on_status_change(sub, prev):
     if st == "active" and prev in (None, "expired") and sub["platform"] == "web":
         tmpl = "payment_confirmed"
     if tmpl:
+        until = sub.get("grace_until") if tmpl == "payment_failed" and sub.get("grace_until") else sub.get("period_end")
         notify.send_email(user["email"], tmpl, user_id=user["id"], plan=config.PLAN_NAMES.get(sub.get("plan")),
-                          period_end=_date(sub.get("period_end")), platform=sub["platform"])
+                          period_end=_date(sub.get("period_end")), access_until=_date(until),
+                          platform=sub["platform"])
         if tmpl in ("payment_failed",):
             notify.send_push(user["id"], tmpl)
 

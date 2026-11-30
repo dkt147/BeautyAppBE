@@ -264,8 +264,11 @@ def start_account_deletion(user: dict) -> dict:
         # whether it will really be sent (SMTP set up, real address); the app
         # hides the line when it's false (Dev Notes 5.5).
         try:
+            subs = db.find_all("subscriptions", "user_id", user["id"])
+            platform = "google" if any(x.get("platform") == "google" for x in subs) else "apple"
             notify.send_email(user["email"], "account_deletion", user_id=user["id"],
-                              purge_date=_date(purge_at), days=config.DELETION_GRACE_DAYS)
+                              purge_date=_date(purge_at), days=config.DELETION_GRACE_DAYS,
+                              request_date=_date(now), platform=platform)
             email_sent = notify.deliverable(user["email"])
         except Exception:
             email_sent = False

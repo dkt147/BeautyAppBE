@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARCH</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;1,400&family=Montserrat:wght@400;600&display=swap">
+<style>
+  :root { --bg: #0a0a0a; --card: #14110d; --fg: #f2ede6; --muted: #a39d95; --gold: #c9a84c; --line: #3a3326; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+         background: var(--bg); color: var(--fg); font: 15px/1.55 Montserrat, "Helvetica Neue", Arial, sans-serif; padding: 24px 16px; }
+  main { width: 100%; max-width: 400px; background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+         padding: 40px 28px 32px; text-align: center; }
+  .logo { width: 56px; height: auto; display: block; margin: 0 auto 18px; }
+  .rule { height: 1px; background: linear-gradient(90deg, transparent, var(--gold), transparent); margin: 0 0 22px; }
+  h1 { font: italic 400 30px/1.2 "Cormorant Garamond", Georgia, serif; margin: 0 0 10px; }
+  p { color: var(--muted); font-size: 13px; margin: 0; }
+  footer { margin-top: 26px; font-size: 11px; color: var(--muted); }
+  footer a { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <img class="logo" src="/email-assets/arch-monogram-email.png" alt="ARCH">
+  <div class="rule"></div>
+  <h1>{{TITLE}}</h1>
+  <p>{{LINE}}</p>
+  <footer>Questions? <a href="mailto:office@cbygroyals.com">office@cbygroyals.com</a></footer>
+</main>
+</body>
+</html>

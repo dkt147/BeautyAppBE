@@ -1,7 +1,7 @@
 """Accounts (M1): register, sign in, two-factor, sessions, password reset,
 phone, Apple and Google sign-in."""
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlencode
 
@@ -45,8 +45,12 @@ def next_screen_after_sign_in(doc: dict) -> str:
 def _cancel_pending_deletion(doc: dict) -> bool:
     """Build plan M12 / 5.5: signing in within the 14 days stops deletion."""
     if doc.get("status") == "pending_deletion":
+        removal = doc.get("purge_at")
         doc["status"], doc["purge_at"] = "active", None
         db.put("users", doc["id"], doc["id"], doc)
+        if doc.get("email"):                                                         # email 19
+            notify.send_email(doc["email"], "account_restored", user_id=doc["id"],
+                              removal_date=_long_date(removal) if removal else None)
         return True
     return False
 
@@ -67,6 +71,8 @@ def start_session(doc: dict, device: Optional[str] = None) -> dict:
 
 def signed_in(doc: dict, device=None, is_new=False) -> dict:
     cancelled = _cancel_pending_deletion(doc)
+    if is_new and doc.get("email"):
+        notify.send_email(doc["email"], "welcome", user_id=doc["id"])                  # email 01
     return {**start_session(doc, device), "user": public_user(doc), "is_new_account": is_new,
             "deletion_cancelled": cancelled, "next_screen": "14" if is_new else next_screen_after_sign_in(doc)}
 
@@ -192,7 +198,7 @@ def two_factor_destination(doc: dict):
 def login(email: str, password: str, device=None) -> dict:
     doc = find_by_email(email)
     if not doc or doc.get("status") == "deleted" or not verify_password(password, doc.get("password_hash")):
-        raise ApiError("INVALID_CREDENTIALS", "That email and password don’t match.", 401)
+        raise ApiError("INVALID_CREDENTIALS", "Email or password is incorrect.", 401)
     if doc.get("two_factor"):
         return start_two_factor(doc)
     return signed_in(doc, device)
@@ -227,15 +233,31 @@ def forgot_password(email: str) -> dict:
         recent = [r for r in db.find_all("otp_codes", "user_id", doc["id"])
                   if r.get("purpose") == "reset" and time.time() - r["sent_at"] < config.OTP_RESEND_SECONDS]
         if not recent:
-            token = new_refresh_token()
-            rid = "reset:" + sha256(token)
-            now = time.time()
-            db.put("otp_codes", rid, doc["id"], {
-                "id": rid, "user_id": doc["id"], "purpose": "reset", "sent_at": now,
-                "expires_at": now + config.RESET_LINK_MINUTES * 60, "used": False})
             notify.send_email(email, "password_reset", user_id=doc["id"],
-                              link=reset_link(token), minutes=config.RESET_LINK_MINUTES)
+                              link=new_reset_link(doc["id"]), minutes=config.RESET_LINK_MINUTES)
     return {"sent_to": email, "next_screen": "10"}
+
+
+def new_reset_link(user_id: str) -> str:
+    token = new_refresh_token()
+    rid = "reset:" + sha256(token)
+    now = time.time()
+    db.put("otp_codes", rid, user_id, {
+        "id": rid, "user_id": user_id, "purpose": "reset", "sent_at": now,
+        "expires_at": now + config.RESET_LINK_MINUTES * 60, "used": False})
+    return reset_link(token)
+
+
+def _long_date(ts) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%d %B %Y").lstrip("0")
+
+
+def _password_changed_email(doc: dict):
+    """Email 04 (client review 1). Its link lets her reset again if it wasn't her."""
+    if doc.get("email"):
+        notify.send_email(doc["email"], "password_changed", user_id=doc["id"],
+                          change_date=datetime.now(timezone.utc).strftime("%d %B %Y, %H:%M UTC").lstrip("0"),
+                          reset_url=new_reset_link(doc["id"]))
 
 
 def reset_link(token: str) -> str:
@@ -261,6 +283,7 @@ def reset_password(token: str, password: str, confirm: Optional[str]) -> dict:
     doc["password_hash"] = hash_password(password)
     db.put("users", doc["id"], doc["id"], doc)
     revoke_all_sessions(doc["id"])
+    _password_changed_email(doc)
     return {"password_reset": True, "next_screen": "08"}
 
 
@@ -272,6 +295,7 @@ def change_password(user: User, current: Optional[str], new: str, confirm: Optio
     user.doc["password_hash"] = hash_password(new)
     save_user(user)
     revoke_all_sessions(user.id, keep=user.session_id)
+    _password_changed_email(user.doc)
     return {"password_changed": True}
 
 
@@ -291,7 +315,13 @@ def update_me(user: User, name=None, email=None, current_password=None, two_fact
         if other and other["id"] != user.id:
             raise ApiError("EMAIL_REGISTERED", "This email is already linked to an existing account.", 409,
                            {"route_to": None})
-        user.doc["email"] = normalise_email(email)
+        old_email, new_email = user.doc.get("email"), normalise_email(email)
+        user.doc["email"] = new_email
+        when = datetime.now(timezone.utc).strftime("%d %B %Y, %H:%M UTC").lstrip("0")
+        if old_email:                                                                 # email 14
+            notify.send_email(old_email, "email_changed_old", user_id=user.id, change_date=when,
+                              new_email_masked=notify.mask_email(new_email))
+        notify.send_email(new_email, "email_changed_new", user_id=user.id, change_date=when)
     if two_factor is not None:
         if two_factor and not (user.doc.get("email") or user.doc.get("phone_verified")):
             raise ApiError("VALIDATION_ERROR", "Add an email or a verified phone first.", 422)

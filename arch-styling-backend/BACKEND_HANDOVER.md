@@ -1,7 +1,7 @@
 # ARCH Backend · Frontend Handover
 
 **For:** the frontend (mobile) team.
-**Handover version:** v10, 30 November 2026. **Smart Mirror tracing:** `/strokes` now returns everything the full-screen live tracing needs (section 7.1, "Smart Mirror fields"). The UI build guide for 36a and 73 to 77 is in **`FRONTEND.md`**. v9 (24 November): every backend call for screens 12 to 94 was verified end to end on a real face photo (section 11). It includes the Live Brow Experience Specification, Draft 3.2.
+**Handover version:** v10.1, 30 November 2026 (client review 1 fixes: section 12). **Smart Mirror tracing:** `/strokes` now returns everything the full-screen live tracing needs (section 7.1, "Smart Mirror fields"). The UI build guide for 36a and 73 to 77 is in **`FRONTEND.md`**. v9 (24 November): every backend call for screens 12 to 94 was verified end to end on a real face photo (section 11). It includes the Live Brow Experience Specification, Draft 3.2.
 **Deployed?** Partly. Production (8010) runs the Round 6 code: `/strokes`, the item 16 and 24 fixes, and both iOS app ids. Staging (8011) still runs code from before 19 November, so `/strokes` answers 404 there. The 23 November changes in section 10 are on neither port yet. Section 10.3 lists the deploy steps; **read 11.3 before the client's TestFlight test.**
 **Sources:** ARCH Visual Screen Map (30 October 2026), `docs/SCREEN_API_MAP.md`, `API-STATUS.md` and the client's Draft 3.2 change list.
 
@@ -679,3 +679,27 @@ Tracing (36a to 77), saving looks (37) and saving guides (49a) are for members o
 3. Call `POST /v1/dev/grant-membership` with `{}` once for her account.
 
 Check that 8011 is updated with `curl -s http://2.25.159.7:8011/openapi.json | grep -c '/strokes'`: it prints 1. Production stays as it is, with no membership bypass.
+
+---
+
+## 12. Client review 1 (Build 7, 29 November 2026): backend changes
+
+The frontend items are at the top of `FRONTEND.md`.
+
+| Change | Detail |
+|---|---|
+| Designed emails | The client's templates in `06-emails/` are sent as HTML + text, with subject and preheader taken from the sheet: 01 welcome (new, on sign-up), 02 code (two-factor), 03 password reset, 04 password changed (new; reset and Change Password), 06 deletion requested, 14 email changed (new; old and new address), 19 account restored (new; sign-in during the 14 days), 11 payment failed and 12 cancelled (App Store and web). If a template or a value is missing, the plain-text version is sent instead, so a `{{token}}` never reaches her. |
+| Not wired yet | Trial started / ending (05, 08), renewal reminders (16, 17) and the web-only 09, 10, 18 need `plan_price` as the store actually charged it. They stay plain text until the store keys are set. 07 (deletion confirmed), 13, 15 and 20 have no trigger yet. |
+| Server settings for email | `SMTP_FROM`: a `@cbygroyals.com` mailbox (today it is a Gmail address). `ARCH_LEGAL_ADDRESS`: the postal address for every email footer, **from the client** (blank until then). `ARCH_EMAIL_ASSET_BASE_URL`: defaults to `<ARCH_PUBLIC_BASE_URL>/email-assets`, which serves the monogram; it must be HTTPS once the domain is live. `ARCH_APP_OPEN_URL`, `ARCH_SIGNIN_URL`: default to `/open` and `/signin` on the API, both listed in the app-link file. |
+| `POST /v1/auth/email-check` | 07: `{"email"}` → `{"available", "issue", "route_to"}`. Limited to 20 checks per 15 minutes per address. |
+| `GET /v1/config` | Adds `terms_url` (`https://cbygroyals.com/terms`, `ARCH_TERMS_URL`). 02 and 53 open it in the browser. |
+| 08a | Wrong sign-in: "Email or password is incorrect." |
+| 21, 50 | `saved_line` ends "· Refine mine" / "· Reshape mine" (sentence case). |
+| 30 | `copy.style_applied.body` differs by mode for every style (provisional copy for the seven non-Structured styles, following the client's Structured pattern). |
+| Pictures | `face`, `eyes` and `brow` crops keep their exact shape when the face is near the photo edge (slid inside, never clipped). Softness comes from the uploaded photo's size: the app must upload the full camera frame. |
+| Web pages | `/reset-password` and "Password saved" are restyled to ARCH (logo, fonts, gold button). "Not secure" goes away only with HTTPS (10.4). |
+| Verified, not a bug | 29: every colour and finish returns a different picture (the app must re-request). Straight and Micro have no Ombre. The Recommended dots follow the scan. Dark Brown is the seventh swatch. 35b: Understated and Deliberate renders are clearly different. |
+| Questions for the client | The names of the eight colours; LEFT / RIGHT tabs on 74; a sign-up code step (02); the postal address for the email footer; the Apple and Google sign-in IDs. |
+
+Tests: `tests/test_client_review_1.py`.
+

@@ -67,8 +67,9 @@ def decorate(look: dict) -> dict:
         out["saved_label"] = f"{_date(look['created_at'])} · {style} · {C.colour_label(look['colour'])}"
     else:
         out["saved_label"] = _date(look["created_at"])
+    # Client review 1: "Reshape mine", not capitals, on 21 and 50.
     out["saved_line"] = f"Saved {_date(look['created_at'])}" + (
-        f" · {look['mode_label']}" if look.get("mode_label") else "")
+        f" · {look['mode_label'].capitalize()}" if look.get("mode_label") else "")
     return out
 
 

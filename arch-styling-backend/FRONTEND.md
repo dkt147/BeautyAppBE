@@ -1,3 +1,91 @@
+## Client Review 1 (29 Nov 2026) - Frontend Action Items
+
+Source: `ARCH_Build_Review_First_Findings.pdf` (Build 7 on TestFlight, checked against the 7 November walkthrough). The client's "page" numbers are walkthrough pages; the screen numbers below are the screen map's. Work top to bottom: **P0 blocks the client's test**.
+
+Backend changes made for this review are listed at the end (section R). They need the server deploy before the app can rely on them.
+
+### P0 · Tracing (the client couldn't complete a trace)
+
+| # | Screen | What the client saw | Fix |
+|---|---|---|---|
+| T1 | **75d Exit Confirmation** (page 95) | Only KEEP TRACING shows. About half the screen is black. **There is no LEAVE SESSION, so she can't leave. This stops the test.** | Make the overlay full screen (both orientations, safe areas included), with both buttons as drawn: KEEP TRACING → back to the same stage; **LEAVE SESSION** → `POST /v1/tracing/sessions/{id}/leave` → **36** (walkthrough page 50). |
+| T2 | **75-01 / 76-01 Session begins** (page 80) | No brow outline and no guide line on her brows; only a small gold arrow beside the face. | The guide is being drawn in the wrong place. Don't plot `x`, `y` (they are fractions of the **scan photo**) on the live camera. Place every point with `s_ew` / `n_ew` and the live eye corners (section 4.1 below). Do the maths in raw camera pixels, then mirror for display (4.3). Check that `/strokes` returned 200 and that its `outline` isn't empty. |
+| T3 | 75-01 / 76-01 | The guide keeps moving, so it can't be followed, and there's no way to lock it. | Smooth the corner landmarks with a One Euro filter (4.2). **Lock the placement** when she taps BEGIN TRACING on 74: after that, the guide only moves when her face clearly moves. Freeze it completely while her hand is over the brow. |
+| T4 | 75-01 / 76-01 prompt | "Follow the line" is very thin and hard to read. | Put prompts on the translucent bottom band, not over the face. Use 15 pt Cormorant Garamond italic or larger, at full white, with a soft shadow. Keep the secondary line at 12 pt or larger. |
+| T5 | **75c** "Let's try that again" | The text sits on top of the face; PAUSE, ZOOM and BROW DONE are very faint. | Show recovery messages in a bottom panel (`#080808` at 70%, blurred) that doesn't cover the eyes or brows. The controls bar must follow section 7.3: labels at full opacity, icons 22 pt, a 44 pt touch area for each control. |
+| T6 | **74 Make it yours** (page 78) | START POINT, LENGTH, THICKNESS and RESET PLACEMENT are thin and faint over the face. | Put them on the translucent bar (7.3) with readable labels (11 pt Montserrat SemiBold, full white, gold − / + at 44 pt). Clamp LENGTH + to `max_tail_s_ew`. |
+| T7 | 74 | BEGIN TRACING is cut off at the bottom. | Respect the bottom safe-area inset, plus 16 pt. Check on iPhone SE (small) and 15 Pro Max (large). |
+| T8 | 74 | LEFT BROW / RIGHT BROW tabs aren't in the drawing; the client asks whether they're intended. | They're needed for the Smart Mirror (one brow at a time; her reference images show LEFT / RIGHT). **Backend team will confirm with the client.** Until then, keep them styled as the slim pill in 7.3. |
+| T9 | **77 There it is** (page 90) | The picture shows a different face, not the face she traced. | Show **her** image: the look the session saved (`POST /v1/tracing/sessions/{id}/save` → `look.images.eyes`), or, before saving, the session scan's `before_images.eyes` from `GET /v1/scans/{scan_id}`. Never use a bundled image. |
+
+### P0 · Every picture must be her, sharp and unstretched
+
+| # | Screen | What the client saw | Fix |
+|---|---|---|---|
+| P1 | **25 → 22a, 27, 30, 35b, 36, 50, 77** | "Every face picture I see is the same woman, not the person using the phone." | The app appears to upload, or show, a **bundled stand-in photo**. On 25, capture the **real front-camera frame** and upload that with `POST /v1/scans`. Every later screen must show only URLs from the API (`before_images.*`, `images.*`). Remove the stand-in from the release build. |
+| P2 | 25 (upload) | Pictures are soft. | Upload the full camera frame as JPEG, quality 0.9 or higher, at least 1080 px on the short side. Don't downscale on the device (the server scales to 1600 px on the long side). On our test photo (497 × 622 px), the brow view is only 179 × 110 px, which is why it looks blurry when enlarged. |
+| P3 | **27** (page 40), **30** (page 43), **36** (page 50), **44** (page 45) | Pictures are stretched narrow, with black bands, and cut off at the lips. | Never stretch. Show each view with **aspect-fill** (iOS `scaledAspectFill`, Compose `ContentScale.Crop`) in a frame of that view's shape. `face` is 4:5 portrait: make the 30 / 36 frame 4:5, eyes and brows centred. `eyes` is a wide strip, about 2.6:1. `brow` is about 1.6:1. The backend now always returns these exact shapes, even when her face is near the photo edge. |
+| P4 | **22 Face Scan Intro** (page 33) | The face is cut off, with black bands; the chin is missing. | This is the app's bundled intro image: show the whole face filling the frame (aspect-fill, anchored to the top of the face). |
+| P5 | **22a Scan Held** (page 34) | Soft, low resolution, with a white hand mark on the cheek. | Show `before_images.face` from her real scan (P1, P2). The mark is in the stand-in photo itself. |
+| P6 | **03 Brand Manifesto** (page 8) | The brow picture runs off both sides; ENTER is wider than the picture. | Show the whole brow, centred, with the soft dark edge (aspect-fit). Make ENTER slightly narrower than the picture, as drawn. |
+
+### P1 · Try-on screens
+
+| # | Screen | What the client saw | Fix |
+|---|---|---|---|
+| Y1 | **29 Style Selector** (page 42) | Tapping a colour swatch, or FULL / OMBRE, changes the caption but **not the picture**. | The server returns a different image for every colour and finish (checked: each one changes the brow view). On **every** swatch or toggle tap, call `POST /v1/tryon/render` again and swap in the new `images.brow`. Keep the old image on screen until the new one has loaded, and drop responses from older taps. |
+| Y2 | 29 | The preview strip is an extreme, blurry close-up and lighter than the tiles. | Show `images.brow` with aspect-fill in a frame of about 1.6:1 (P3), from a full-resolution scan (P2). Don't zoom further. |
+| Y3 | 29 | The style tiles are cropped too tightly; the Arch tail and Straight run off the edges. | The tiles are app assets: fit each whole brow inside its tile (aspect-fit, with about 8% padding). |
+| Y4 | 29 | FULL / OMBRE didn't show for Straight. | **Correct, as specified**: Straight and Micro have no Ombre (spec Draft 3.2). No change. |
+| Y5 | 29 | Recommended dots on Bold and Straight, not Arch and Structured as drawn. | **Correct**: the dots follow her scan's face shape (oblong → Straight, Bold). No change. |
+| Y6 | 29 | The sixth swatch is "Chestnut"; the walkthrough says "Dark Brown". | The build is right: Dark Brown is the **seventh** swatch, as in the drawing. The other seven names are still provisional and are being confirmed with the client. Show `name` from `GET /v1/colours`, never hardcoded. |
+| Y7 | **27 Scan Complete** (page 40) | PREVIEW with a style chip selected opens 43. | Per the screen map: **PREVIEW + style → 30**, with that style. "Why these suit you" → 42. |
+| Y8 | **30 Style Applied** (page 43) | The line under the style name is the same in REFINE MINE and RESHAPE MINE. | Fixed on the server: `copy.style_applied.body` now differs by mode for every style. Re-read it from each render response when the toggle changes; don't keep the first one. |
+| Y9 | 30 | Switching mode sometimes shows the C by G logo, and the toggle stops responding. | Never replace the picture with the logo while loading. Keep the current image, show a small spinner, and keep the toggle live (cancel the stale request). A render takes about 0.3–0.5 s on the server. |
+| Y10 | 30 | RESHAPE looks flat, pale, set higher and patchy. | Retest with a real full-resolution scan (P1, P2) first. If it still looks wrong, send the backend the scan id and a screenshot. |
+| Y11 | **35b Two Looks** (page 49) | Switching mode swaps in pictures of other people, then they disappear. | Image cache bug: key cached images by `scan_id + style + intensity + mode + finish + colour`, or simply use the URLs from each `POST /v1/tryon/compare` response. Clear the cache when the scan changes. |
+| Y12 | 35b | Understated and Deliberate look almost the same. | The server renders are clearly different (Understated is light, Deliberate dense). Use the `eyes` view for each item, from her real scan, at the drawn size. |
+| Y13 | **50 My Looks** (page 53) | The "…" menu on each card is missing; the thumbnail shows the stand-in. | Add "…" with Rename (`PATCH /v1/looks/{id}` with `name`), Share (→ 52) and Delete (`DELETE /v1/looks/{id}`, with a confirmation). The thumbnail is `look.images.eyes` (P1). |
+
+### P1 · Sign-in, account and profile
+
+| # | Screen | What the client saw | Fix |
+|---|---|---|---|
+| A1 | **02 Before We Begin** (page 7) | Terms of Use opens screen 62 in the app. | Open `terms_url` from `GET /v1/config` (`https://cbygroyals.com/terms`) in the browser, as Privacy does with `privacy_policy_url`. |
+| A2 | **53 Profile** (page 153) | The Terms of Use row opens 62. | Same as A1. |
+| A3 | **07 Account Already Exists** (page 12) | The warning appears only after CREATE ACCOUNT. | When she leaves the email box, call the **new** `POST /v1/auth/email-check` with `{"email"}`. If `available` is false, show `issue` ("This email is already linked to an existing account.") under the box, plus "Sign in instead" → 08. Keep the 409 on register as a backstop. |
+| A4 | **08a Wrong password** (page 14) | Wording and position differ. | The server now says **"Email or password is incorrect."** (`detail`). Show it **under** the password box, on the left, with "Forgot password?" on the right, as drawn, not inside the box. |
+| A5 | **09 Forgot Password** (page 15) | The back arrow clears the email and keeps the password. | Keep the email and clear the password. |
+| A6 | **05 / 08** (pages 10, 13) | The Apple and Google buttons say "arrives with the next release". | The server endpoints are ready (`/v1/auth/apple`, `/v1/auth/google`). They need the client's Apple Services ID and Google client IDs. **Backend will confirm the plan with the client.** |
+| A7 | **14 Skin Tone and Goal** (page 20) | The note reads "You can update your profile in Settings." | Change the text to **"You can change these before you finish."** It's an app string. |
+| A8 | **21 Home** (page 134) | The tile reads "RESHAPE MINE" in capitals. | The server now sends `saved_line` in sentence case ("… · Reshape mine"). Show it as sent; don't uppercase it. |
+| A9 | All screens | The C by G logo should be tappable and return to Home. | Logo → Home: 20 / 21 when signed in (use `GET /v1/home` → `screen`), 12 for a guest. Not during live tracing (73 to 77), where × → 75d applies. |
+
+### P2 · Emails and web pages (app side)
+
+| # | Item | Fix |
+|---|---|---|
+| E1 | Reset link | The email link opens `/reset-password?token=…`. With Associated Domains (iOS) and app links (Android), the app should open "set new password" with that token. |
+| E2 | New email buttons | The designed emails link to `/open` (open the app) and `/signin` (Sign In, 08). Add both paths to Associated Domains / intent filters. The `apple-app-site-association` file now lists them. |
+| E3 | 01 / 02 | The client asks whether sign-up should have a code step. Today there is none. **Waiting on the client's answer; don't build it yet.** |
+
+### R · Backend changes made for this review (local commit, needs the server deploy)
+
+- The designed emails from `06-emails/` now go out as HTML plus text, with the logo, gold button and footer: welcome (01), two-factor code (02), password reset (03), **password changed (04, new)**, **email changed (14, new)**, deletion requested (06), **account restored (19, new)**, payment failed (11) and membership cancelled (12).
+- `GET /v1/config` → `terms_url`.
+- New `POST /v1/auth/email-check`, for 07.
+- 08a wording: "Email or password is incorrect."
+- `saved_line` in sentence case.
+- The 30 line differs by mode for every style.
+- Picture crops keep their exact shape at the photo edge.
+- The reset web page and the "Password saved" page are restyled to ARCH (logo, fonts, gold button).
+
+**Not app work, being arranged:**
+- The sender is still a Gmail address until a `@cbygroyals.com` mailbox is set up (`SMTP_FROM`).
+- Links start with `http://2.25.159.7` and show "Not secure" until HTTPS on `api.cbygroyals.com` is live.
+
+---
+
 # ARCH Smart Mirror: live tracing, frontend guide
 
 **For:** the mobile developer (iOS and Android).

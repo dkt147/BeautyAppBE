@@ -119,6 +119,22 @@ def forgot(body: ForgotIn):
     return A.forgot_password(body.email)
 
 
+class EmailCheckIn(BaseModel):
+    email: EmailStr
+
+
+@router.post("/v1/auth/email-check", tags=[TAG], dependencies=[Depends(limit("email_check", 20, 900))],
+             summary="05 / 07: is this email already registered? (checked when she leaves the email box)")
+def email_check(body: EmailCheckIn):
+    """Client review 1, screen 07: the warning shows as soon as she leaves the
+    email box, not only after CREATE ACCOUNT. Rate-limited (20 per 15 minutes
+    per address), like sign-in."""
+    taken = A.find_by_email(body.email) is not None
+    return {"email": A.normalise_email(body.email), "available": not taken,
+            "issue": "This email is already linked to an existing account." if taken else None,
+            "route_to": "07" if taken else None}
+
+
 class ResetIn(BaseModel):
     token: str = Field(..., description="The token from the reset link")
     new_password: str = Field(..., max_length=200)

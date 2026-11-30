@@ -12,7 +12,7 @@
 import json
 
 from fastapi import APIRouter
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from app import config
 from app.core.errors import ApiError
@@ -25,6 +25,31 @@ WELL_KNOWN = config.ROOT / "app" / "static" / "well-known"
 @router.get(LINK_PATH, include_in_schema=False)
 def reset_password_page():
     return FileResponse(config.ROOT / "app" / "static" / "reset_password.html", media_type="text/html")
+
+
+@router.get("/email-assets/arch-monogram-email.png", include_in_schema=False)
+def email_logo():
+    """The monogram the designed emails load ({{asset_base_url}}, client review 1)."""
+    return FileResponse(config.EMAIL_DIR / "assets" / "arch-monogram-email.png", media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
+def _page(title: str, line: str) -> HTMLResponse:
+    html = (config.ROOT / "app" / "static" / "open_app.html").read_text(encoding="utf-8")
+    return HTMLResponse(html.replace("{{TITLE}}", title).replace("{{LINE}}", line))
+
+
+@router.get("/open", include_in_schema=False)
+def open_app_page():
+    """Email buttons that open the app (app_url). With app links set up the phone
+    opens ARCH; anywhere else this page explains."""
+    return _page("ARCH is on your phone.", "Open the ARCH app on your iPhone or Android phone to continue.")
+
+
+@router.get("/signin", include_in_schema=False)
+def signin_page():
+    """Email links to sign in (signin_url): opens the app at Sign In (08)."""
+    return _page("Sign in to ARCH.", "Open the ARCH app on your phone and sign in with your email address.")
 
 
 def _well_known(name: str):

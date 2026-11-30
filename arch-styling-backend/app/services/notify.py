@@ -10,7 +10,10 @@ Every message goes through `transport(message)`, the one place that talks to
 the outside world. The tests replace it to read the codes they need.
 """
 import base64
+import csv
+import html as _html
 import imaplib
+import re
 import json
 import logging
 import smtplib
@@ -96,8 +99,90 @@ def smtp_configured() -> bool:
     return bool(config.SMTP_HOST)
 
 
-def smtp_send(to: str, subject: str, body: str, reply_to: str = None) -> str:
-    """Send one plain-text email. Returns the Message-ID; raises on failure."""
+# ------------------------------------------------------------- designed emails
+# Client review 1 (29 Nov 2026): send the client's own templates from
+# 06-emails/ as multipart (HTML + the matching text). Subject and preheader
+# come from ARCH_Email_Sheet.csv. If a template or a token value is missing,
+# the plain TEMPLATES text above is sent instead, so no {{token}} ever leaks.
+
+_TOKEN = re.compile(r"\{\{([a-z_]+)\}\}")
+_SHEET = None
+
+
+def _sheet() -> dict:
+    global _SHEET
+    if _SHEET is None:
+        _SHEET = {}
+        p = config.EMAIL_DIR / "ARCH_Email_Sheet.csv"
+        if p.exists():
+            with open(p, encoding="utf-8") as f:
+                for r in csv.DictReader(f):
+                    _SHEET[r["Email ID"]] = (r["Subject line"], r["Preheader"])
+    return _SHEET
+
+
+def _by_store(apple, web=None, google=None):
+    return lambda d: {"apple": apple, "web": web, "google": google}.get(d.get("platform") or "apple")
+
+
+# ARCH template name -> 06-emails id (or a function of the data). The _google
+# billing templates are not wired until Android billing is decided (06-emails README).
+DESIGNED = {
+    "welcome": "01_welcome",
+    "two_factor_code": "02_verification_code",
+    "password_reset": "03_password_reset",
+    "password_changed": "04_password_changed",
+    "email_changed_old": "14_email_changed_old",
+    "email_changed_new": "14_email_changed_new",
+    "account_deletion": lambda d: ("06_deletion_requested_google" if d.get("platform") == "google"
+                                   else "06_deletion_requested_apple"),
+    "account_restored": "19_account_restored",
+    "payment_failed": _by_store("11_payment_failed_apple", "11_payment_failed_web"),
+    "membership_cancelled": _by_store("12_membership_cancelled_apple", "12_membership_cancelled_web"),
+}
+
+
+def _tokens(data: dict) -> dict:
+    code = str(data.get("code") or "")
+    t = {"asset_base_url": config.EMAIL_ASSET_BASE_URL, "privacy_url": config.PRIVACY_POLICY_URL,
+         "terms_url": config.TERMS_URL, "legal_address": config.LEGAL_ADDRESS,
+         "app_url": config.APP_OPEN_URL, "signin_url": config.SIGNIN_URL,
+         "verification_code": f"{code[:3]} {code[3:]}" if len(code) == 6 else code or None,
+         "code_minutes": data.get("minutes"), "link_minutes": data.get("minutes"),
+         "reset_url": data.get("reset_url") or data.get("link"),
+         "access_until_date": data.get("access_until") or data.get("period_end"),
+         "removal_date": data.get("removal_date") or data.get("purge_date")}
+    t.update({k: v for k, v in data.items() if isinstance(v, (str, int, float))})
+    return {k: v for k, v in t.items() if v is not None}
+
+
+def render_designed(template: str, data: dict):
+    """(subject, html, text) from the client's templates, or None."""
+    eid = DESIGNED.get(template)
+    eid = eid(data) if callable(eid) else eid
+    if not eid:
+        return None
+    hp, tp = config.EMAIL_DIR / "emails" / "html" / f"{eid}.html", config.EMAIL_DIR / "emails" / "text" / f"{eid}.txt"
+    if not (hp.exists() and tp.exists() and eid in _sheet()):
+        return None
+    subject, preheader = _sheet()[eid]
+    tok = _tokens(data)
+    parts = [subject, preheader, hp.read_text(encoding="utf-8"), tp.read_text(encoding="utf-8")]
+    missing = {m for p in parts for m in _TOKEN.findall(p)} - set(tok)
+    if missing:
+        log.warning("email %s: no value for %s, sending the plain version", eid, sorted(missing))
+        return None
+
+    def fill(text, escape):
+        return _TOKEN.sub(lambda m: _html.escape(str(tok[m.group(1)])) if escape else str(tok[m.group(1)]), text)
+
+    subject = re.sub(r"[\r\n]+", " ", fill(subject, False))
+    return subject, fill(parts[2], True), fill(parts[3], False)
+
+
+def smtp_send(to: str, subject: str, body: str, reply_to: str = None, html: str = None) -> str:
+    """Send one email: plain text, plus an HTML alternative when given.
+    Returns the Message-ID; raises on failure."""
     msg = EmailMessage()
     msg["From"] = formataddr((config.SMTP_FROM_NAME, config.SMTP_FROM))
     msg["To"] = to
@@ -106,6 +191,8 @@ def smtp_send(to: str, subject: str, body: str, reply_to: str = None) -> str:
     if reply_to:
         msg["Reply-To"] = reply_to
     msg.set_content(body)
+    if html:
+        msg.add_alternative(html, subtype="html")
     ctx = ssl.create_default_context()
     if config.SMTP_TLS == "ssl":
         server = smtplib.SMTP_SSL(config.SMTP_HOST, config.SMTP_PORT, timeout=config.SMTP_TIMEOUT, context=ctx)
@@ -190,8 +277,12 @@ def transport(message: dict) -> str:
     if not smtp_configured():
         log.error("email %s -> %s not sent: SMTP_HOST is not set", message["template"], message["to"])
         return "not_configured"
-    subject, body = render(message["template"], message["data"])
-    smtp_send(message["to"], subject, body, reply_to=message["data"].get("reply_to"))
+    designed = render_designed(message["template"], message["data"])
+    if designed:
+        subject, html, body = designed
+    else:
+        (subject, body), html = render(message["template"], message["data"]), None
+    smtp_send(message["to"], subject, body, reply_to=message["data"].get("reply_to"), html=html)
     log.info("email %s -> %s sent", message["template"], message["to"])
     return "sent"
 

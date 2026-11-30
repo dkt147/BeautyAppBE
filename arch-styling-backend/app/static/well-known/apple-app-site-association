@@ -3,10 +3,33 @@
     "apps": [],
     "details": [
       {
-        "appIDs": ["FTQ9GSY7QA.com.cbyg.arch", "FTQ9GSY7QA.com.cbygroyals.arch"],
+        "appIDs": [
+          "FTQ9GSY7QA.com.cbyg.arch",
+          "FTQ9GSY7QA.com.cbygroyals.arch"
+        ],
         "appID": "FTQ9GSY7QA.com.cbyg.arch",
-        "components": [{"/": "/reset-password", "?": {"token": "?*"}, "comment": "Password reset link"}],
-        "paths": ["/reset-password"]
+        "components": [
+          {
+            "/": "/reset-password",
+            "?": {
+              "token": "?*"
+            },
+            "comment": "Password reset link"
+          },
+          {
+            "/": "/open",
+            "comment": "Email buttons: open the app"
+          },
+          {
+            "/": "/signin",
+            "comment": "Email links: open the app at Sign In (08)"
+          }
+        ],
+        "paths": [
+          "/reset-password",
+          "/open",
+          "/signin"
+        ]
       }
     ]
   }

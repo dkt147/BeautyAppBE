@@ -254,7 +254,7 @@ def test_get_scan_has_before_images():
 def test_typographic_apostrophes_in_messages():
     _, _, email, _ = account()
     d = c.post("/v1/auth/login", json={"email": email, "password": "wrong-pass"}).json()["detail"]
-    assert d == "That email and password don’t match." and "'" not in d
+    assert d == "Email or password is incorrect." and "'" not in d     # client review 1, 08a wording
     blob = json.dumps(RC.copy(), ensure_ascii=False) + json.dumps(
         [C.MODES, C.REFUND_WORDING, C.STYLE_APPLIED_COPY, C.STYLE_DIRECTIONS], ensure_ascii=False)
     assert not re.search(r"[A-Za-z]'[A-Za-z]", blob)
@@ -315,8 +315,12 @@ def test_smtp_sends_rendered_email(monkeypatch):
     server, email = FakeSMTP.sent[-1]
     assert (server.host, server.port) == ("smtp.example.com", 587)
     assert server.calls == ["starttls", ("login", "me@example.com", "pw")]
-    assert email["To"] == "mary@gmail.com" and "123456" in email.get_content()
-    assert "’" in email.get_content() and "'" not in email.get_content()
+    # Client review 1: the client's designed template, sent as HTML + text.
+    text = email.get_body(("plain",)).get_content()
+    html = email.get_body(("html",)).get_content()
+    assert email["To"] == "mary@gmail.com" and email["Subject"] == "Your ARCH verification code"
+    assert "123 456" in text and "123 456" in html and "arch-monogram-email.png" in html
+    assert "'" not in text
 
 
 def test_two_factor_email_failure_is_503(monkeypatch):

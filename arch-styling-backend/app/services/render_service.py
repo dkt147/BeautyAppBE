@@ -48,11 +48,22 @@ def check_finish(style, finish):
 
 
 def _crop(img, box):
+    """Cut the box out of the photo, keeping its shape (client review 1: face
+    pictures looked stretched). A box that runs past the photo is slid back
+    inside, and shrunk evenly about its centre if it is bigger than the photo,
+    instead of being clipped on one side."""
     h, w = img.shape[:2]
-    x0, y0, x1, y1 = [int(round(v)) for v in box]
-    x0, y0 = max(0, x0), max(0, y0)
-    x1, y1 = min(w, x1), min(h, y1)
-    return img[y0:y1, x0:x1]
+    x0, y0, x1, y1 = [float(v) for v in box]
+    bw, bh = x1 - x0, y1 - y0
+    k = min(1.0, w / bw, h / bh)
+    if k < 1.0:
+        cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+        bw, bh = bw * k, bh * k
+        x0, y0 = cx - bw / 2, cy - bh / 2
+    x0 = min(max(0.0, x0), w - bw)
+    y0 = min(max(0.0, y0), h - bh)
+    xa, ya = int(round(x0)), int(round(y0))
+    return img[ya:ya + int(round(bh)), xa:xa + int(round(bw))]
 
 
 def _boxes(scan, lm):
