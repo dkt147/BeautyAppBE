@@ -170,17 +170,25 @@ class BrowRenderer:
         never run past the temple toward the ear. If the tail lies beyond
         the face outline at brow height (less a small margin), the brow is
         shortened toward its head. The shape is kept; only its length scales."""
-        if self._lm_cache is None:
+        limit = self._face_limit(nb.frame, top, bot, ew)
+        if limit is None:
             return s
-        oval = nb.frame.to_local(self._lm_cache[FACE_OVAL])
-        lo, hi = float(np.min(bot)) - 0.6 * ew, float(np.max(top)) + 0.6 * ew
-        band = oval[(oval[:, 1] >= lo) & (oval[:, 1] <= hi) & (oval[:, 0] > 0)]
-        if not len(band):
-            return s
-        limit = float(band[:, 0].max()) - FACE_EDGE_MARGIN_EW * ew
         if s[-1] <= limit or limit <= s[0] + 0.5 * ew:
             return s
         return s[0] + (s - s[0]) * (limit - s[0]) / (s[-1] - s[0])
+
+    def _face_limit(self, frame, top, bot, ew):
+        """Furthest a tail may run along the eye line (s, in pixels): the face
+        outline at brow height, less FACE_EDGE_MARGIN_EW. None if the outline
+        isn't visible at that height."""
+        if self._lm_cache is None:
+            return None
+        oval = frame.to_local(self._lm_cache[FACE_OVAL])
+        lo, hi = float(np.min(bot)) - 0.6 * ew, float(np.max(top)) + 0.6 * ew
+        band = oval[(oval[:, 1] >= lo) & (oval[:, 1] <= hi) & (oval[:, 0] > 0)]
+        if not len(band):
+            return None
+        return float(band[:, 0].max()) - FACE_EDGE_MARGIN_EW * ew
 
     def guide(self, image, lm, style: StyleSpec, peak_pct, plateau, mode="reshape", naturals=None):
         """The placed outline of each brow, exactly as render() would draw it,
@@ -190,7 +198,9 @@ class BrowRenderer:
         out = {}
         for side in ("right", "left"):
             nb = (naturals or {}).get(side) or read_natural_brow(image, lm, side)
-            out[side] = self._place(nb, prof, mode, ipd(lm))
+            g = self._place(nb, prof, mode, ipd(lm))
+            g["max_tail_s"] = self._face_limit(g["frame"], g["top"], g["bottom"], nb.ew)
+            out[side] = g
         return out
 
     # ------------------------------------------------------------ rendering

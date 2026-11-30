@@ -41,6 +41,7 @@ def app_config():
                               "reconsent_on_policy_change": config.RECONSENT_ON_POLICY_CHANGE,
                               "retention_sweep_enabled": config.RETENTION_SWEEP_ENABLED},
             "media_url_minutes": config.MEDIA_URL_MINUTES,
+            "tracing_tolerance": config.TRACING_TOLERANCE,
             "error_routes": C.ERROR_ROUTES}
 
 

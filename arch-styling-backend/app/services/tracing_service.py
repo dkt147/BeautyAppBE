@@ -82,6 +82,87 @@ GUIDE_POINTS_PER_EDGE = 32
 # (from her scan) by more than this, in eye widths (BACKEND_FIXES item 26).
 ADD_ZONE_TOL_EW = 0.03
 CENTRE_POINTS = 24
+# Smart Mirror (client request, November 2026): green / red on the stretch of
+# line nearest the pencil tip. Each edge is cut into this many segments.
+SEGMENTS_PER_EDGE = 8
+# 2 FILL: hair-stroke guides drawn one at a time inside the locked outline.
+HAIR_GUIDES = 14
+# Millimetre scale from the iris: the visible iris is about 11.7 mm across in
+# adults, the steadiest size reference on a face. If the iris looks wrong on
+# the scan, fall back to a typical adult eye width (inner to outer corner).
+IRIS_MM = 11.7
+TYPICAL_EYE_MM = 30.0
+IRIS_RING = {"right": (469, 470, 471, 472), "left": (474, 475, 476, 477)}
+
+
+def mm_per_ew(lm, side, ew):
+    """Millimetres in one eye width for this side, and where it came from."""
+    import numpy as np
+    lm = np.asarray(lm, np.float64)
+    if lm.shape[0] >= 478 and ew > 0:
+        a, b, c, d = (lm[i, :2] for i in IRIS_RING[side])
+        diam = 0.5 * (np.linalg.norm(a - c) + np.linalg.norm(b - d))
+        ratio = diam / ew                      # adults: about 0.35 to 0.45
+        if 0.25 <= ratio <= 0.60:
+            return round(IRIS_MM / ratio, 2), "iris"
+    return TYPICAL_EYE_MM, "typical_eye_width"
+
+
+def segment_of(u: float, edge: str) -> int:
+    """Segment id in drawing order: top head->tail 0..7, bottom tail->head 8..15."""
+    k = min(int(u * SEGMENTS_PER_EDGE), SEGMENTS_PER_EDGE - 1)
+    return k if edge == "top" else 2 * SEGMENTS_PER_EDGE - 1 - k
+
+
+def _smooth(x):
+    x = min(max(x, 0.0), 1.0)
+    return x * x * (3.0 - 2.0 * x)
+
+
+def _hair_guides(g, nat, tol):
+    """Hair-stroke guide lines inside the placed outline, head to tail, with
+    the growth pattern the try-on render uses: near upright at the head,
+    angled up and out in the body, lying along the brow at the tail. Each
+    stroke is walked from its root and stops at the outline."""
+    import numpy as np
+    u_s, s_s, top_s, bot_s = g["u"], g["s"], g["top"], g["bottom"]
+    centre = 0.5 * (top_s + bot_s)
+    tangent = np.arctan2(np.gradient(centre), np.gradient(s_s))
+    out = []
+    for u in np.linspace(0.04, 0.94, HAIR_GUIDES):
+        u = float(u)
+        sb = float(np.interp(u, u_s, s_s)); tb = float(np.interp(u, u_s, top_s))
+        bb = float(np.interp(u, u_s, bot_s)); phi = float(np.interp(u, u_s, tangent))
+        thick = tb - bb
+        head = 1.0 - _smooth((u - 0.08) / 0.17)
+        tail = _smooth((u - 0.72) / 0.15)
+        ang = head * np.radians(82.0) + (1 - head) * (phi + np.radians(34.0))
+        ang = (1 - tail) * ang + tail * (phi + np.radians(8.0))
+        v0 = 0.15 + 0.15 * tail                                   # root height inside the brow
+        max_len = max(1.5 * thick, 0.12 * g["L"]) if tail < 0.5 else 0.16 * g["L"]
+        step = max_len / 40.0
+        pts = [np.array([sb, bb + v0 * thick])]
+        for i in range(40):
+            a = ang + (phi - ang) * 0.25 * (i / 40.0)             # hairs curve gently toward the tail
+            q = pts[-1] + step * np.array([np.cos(a), np.sin(a)])
+            t_q, b_q = float(np.interp(q[0], s_s, top_s)), float(np.interp(q[0], s_s, bot_s))
+            if not (s_s[0] <= q[0] <= s_s[-1]) or q[1] > t_q - 0.06 * thick or q[1] < b_q:
+                break
+            pts.append(q)
+        if len(pts) < 4:
+            continue
+        idx = np.linspace(0, len(pts) - 1, 4).round().astype(int)
+        local = [pts[i] for i in idx]
+        rs, rn = float(local[0][0]), float(local[0][1])
+        add = True if nat is None else bool(
+            rs < nat.head_s - tol or rs > nat.tail_s + tol
+            or rn > float(nat.top(rs)) + tol or rn < float(nat.bottom(rs)) - tol)
+        d = local[-1] - local[0]
+        out.append({"u": round(u, 3), "local": local,
+                    "angle_deg": round(float(np.degrees(np.arctan2(d[1], d[0]))), 1),
+                    "length": float(np.linalg.norm(d)), "add_zone": add,
+                    "zone": "head" if u < 0.30 else ("body" if u < 0.70 else "tail")})
+    return out
 
 
 def _ombre_opacity(u: float) -> float:
@@ -143,6 +224,7 @@ def guide_strokes(user, sid) -> dict:
                 kind = None
             outline.append({"x": round(float(px[0]) / w, 4), "y": round(float(px[1]) / h, 4),
                             "u": round(float(g["u"][i]), 3), "edge": e,
+                            "segment": segment_of(float(g["u"][i]), e),
                             "s_ew": round(sv / ew, 3), "n_ew": round(float(n) / ew, 3),
                             "add_zone": kind is not None, "_kind": kind})
         zones = []
@@ -168,9 +250,40 @@ def guide_strokes(user, sid) -> dict:
             centre.append({"x": round(float(px[0]) / w, 4), "y": round(float(px[1]) / h, 4), "u": round(u, 3),
                            "thickness": round(float(g["top"][i] - g["bottom"][i]) / h, 4),
                            "opacity": _ombre_opacity(u) if ombre else 1.0})
-        brows[side] = {"outline": outline, "centre_line": centre, "zones": zones}
-        strokes += [{"x": p["x"], "y": p["y"], "brow": side, "u": p["u"], "add_zone": p["add_zone"]}
-                    for p in outline]
+        def pt(sv, nv, frame=g["frame"], ew=ew):
+            q = frame.to_image(sv, nv)
+            return {"x": round(float(q[0]) / w, 4), "y": round(float(q[1]) / h, 4),
+                    "s_ew": round(float(sv) / ew, 3), "n_ew": round(float(nv) / ew, 3)}
+
+        # 4 numbered points for the "whole outline" mini-map: head, arch start, peak, tail
+        top_a, bot_a, u_a, s_a = g["top"], g["bottom"], g["u"], g["s"]
+        ip = int(np.argmax(top_a))
+        ia = int(np.argmin(np.abs(u_a - 0.5 * u_a[ip])))
+        checkpoints = [
+            {"order": 1, "name": "head", "u": 0.0, **pt(s_a[0], 0.5 * (top_a[0] + bot_a[0]))},
+            {"order": 2, "name": "arch_start", "u": round(float(u_a[ia]), 3), **pt(s_a[ia], top_a[ia])},
+            {"order": 3, "name": "peak", "u": round(float(u_a[ip]), 3), **pt(s_a[ip], top_a[ip])},
+            {"order": 4, "name": "tail", "u": 1.0, **pt(s_a[-1], 0.5 * (top_a[-1] + bot_a[-1]))},
+        ]
+        hairs = []
+        for n_h, hs in enumerate(_hair_guides(g, nat, tol), 1):
+            hairs.append({"order": n_h, "u": hs["u"], "zone": hs["zone"], "angle_deg": hs["angle_deg"],
+                          "length_ew": round(hs["length"] / ew, 3), "add_zone": hs["add_zone"],
+                          "opacity": _ombre_opacity(hs["u"]) if ombre else 1.0,
+                          "points": [pt(q[0], q[1]) for q in hs["local"]]})
+        segments = sorted(({"id": segment_of((k + 0.5) / SEGMENTS_PER_EDGE, e), "edge": e,
+                            "u_from": round(k / SEGMENTS_PER_EDGE, 3),
+                            "u_to": round((k + 1) / SEGMENTS_PER_EDGE, 3)}
+                           for e in ("top", "bottom") for k in range(SEGMENTS_PER_EDGE)),
+                          key=lambda z: z["id"])
+        mm, mm_src = mm_per_ew(lm, side, ew)
+        limit = g.get("max_tail_s")
+        brows[side] = {"outline": outline, "centre_line": centre, "zones": zones,
+                       "segments": segments, "checkpoints": checkpoints, "hair_strokes": hairs,
+                       "mm_per_ew": mm, "mm_source": mm_src,
+                       "max_tail_s_ew": round(limit / ew, 3) if limit is not None else None}
+        strokes += [{"x": p["x"], "y": p["y"], "brow": side, "u": p["u"], "add_zone": p["add_zone"],
+                     "segment": p["segment"]} for p in outline]
     return {
         "session_id": s["id"], "type": s["type"], "style": r["style"], "intensity": r.get("intensity"),
         "mode": r["mode"], "finish": r.get("finish") or "full", "scan_id": scan["id"],
@@ -181,6 +294,11 @@ def guide_strokes(user, sid) -> dict:
                        "for placing the guide on the live camera with the device's own landmarks.",
         "strokes": strokes,
         "brows": brows,
+        "tracing_tolerance": config.TRACING_TOLERANCE,
+        "steps": [{"id": "shape", "label": "1 SHAPE",
+                   "draw": "brows.<side>.outline (REFINE: add_zone points only), green / red per segment"},
+                  {"id": "fill", "label": "2 FILL",
+                   "draw": "outline locked; brows.<side>.hair_strokes one at a time, in order"}],
         "render": {"guide": "thin gold line along each brow's outline; never a filled patch. "
                             "SCULPT (reshape): the whole outline. REFINE (refine): only outline points "
                             "with add_zone true (runs listed in brows.<side>.zones)",

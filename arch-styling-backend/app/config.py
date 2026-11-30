@@ -186,6 +186,14 @@ JOBS_INTERVAL_MINUTES = float(os.getenv("ARCH_JOBS_INTERVAL_MINUTES", "0" if ENV
 
 # ------------------------------------------------------- support (M13)
 SUPPORT_EMAIL = os.getenv("ARCH_SUPPORT_EMAIL", "office@cbygroyals.com")
+
+# ------------------------------------------------------- live tracing feedback
+# Green / red drift band for the pencil tip on 75 / 76 (client request, Nov 2026).
+# Below green_mm: on the line (green, heavier). Above red_mm: off (red, dashed).
+# Between: keep the colour already shown. A change shows only after hold_ms.
+TRACING_TOLERANCE = {"green_mm": float(os.getenv("ARCH_TRACE_GREEN_MM", "1.5")),
+                     "red_mm": float(os.getenv("ARCH_TRACE_RED_MM", "2.5")),
+                     "hold_ms": int(os.getenv("ARCH_TRACE_HOLD_MS", "200"))}
 PRIVACY_POLICY_URL = os.getenv("ARCH_PRIVACY_POLICY_URL", "https://cbygroyals.com/privacy")
 
 # ------------------------------------------------------ rate limits (F19)

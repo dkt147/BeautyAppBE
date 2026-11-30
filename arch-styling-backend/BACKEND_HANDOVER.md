@@ -1,7 +1,7 @@
 # ARCH Backend · Frontend Handover
 
 **For:** the frontend (mobile) team.
-**Handover version:** v9, 24 November 2026. TestFlight verification: every backend call for screens 12 to 94 was run end to end on a real face photo and answers as this document says (section 11). It includes the Live Brow Experience Specification, Draft 3.2.
+**Handover version:** v10, 30 November 2026. **Smart Mirror tracing:** `/strokes` now returns everything the full-screen live tracing needs (section 7.1, "Smart Mirror fields"). The UI build guide for 36a and 73 to 77 is in **`FRONTEND.md`**. v9 (24 November): every backend call for screens 12 to 94 was verified end to end on a real face photo (section 11). It includes the Live Brow Experience Specification, Draft 3.2.
 **Deployed?** Partly. Production (8010) runs the Round 6 code: `/strokes`, the item 16 and 24 fixes, and both iOS app ids. Staging (8011) still runs code from before 19 November, so `/strokes` answers 404 there. The 23 November changes in section 10 are on neither port yet. Section 10.3 lists the deploy steps; **read 11.3 before the client's TestFlight test.**
 **Sources:** ARCH Visual Screen Map (30 October 2026), `docs/SCREEN_API_MAP.md`, `API-STATUS.md` and the client's Draft 3.2 change list.
 
@@ -269,8 +269,8 @@ These rules come from the client's review of the app on 19 November 2026 and fro
   - SCULPT (Reshape mine) shows the full shape. The active brow carries the stronger line.
   - REFINE (Refine mine) shows only the add zones, and her natural brow gets no overlay. **The server marks the add zones from her scan.** Draw exactly the outline points with `add_zone: true` (the runs in `brows.<side>.zones`), and stop working them out on the device.
 - **What the guide does while she draws** (stages 75-01 to 75-10 and 76-01 to 76-10):
-  - aligned stretches take a heavier solid gold line;
-  - a stroke that leaves the guide shows a thin dashed rose line, which clears as soon as the stroke is back;
+  - aligned stretches take a heavier solid line, and a stroke that leaves the guide shows a thin dashed line that clears as soon as the stroke is back;
+  - the client's November request colours these green (on the line) and red (off the line), on the segment nearest the pencil tip only. Confirm in writing that this replaces the spec's gold and rose;
   - no score and no percentages, ever.
 
   The on-screen lines for each stage are in specification section 8. Drift feedback depends on whether the app can see what she has drawn (specification question 5). If it can't, tell the client; don't invent a substitute.
@@ -287,6 +287,21 @@ These rules come from the client's review of the app on 19 November 2026 and fro
 - Automated tests pin all of this: `tests/test_testflight.py` and `tests/test_client_review.py`.
 
 The line looks real only if the app draws it as specified: thin, gold, unfilled, and anchored to the live landmarks with `s_ew` / `n_ew`. That drawing happens on the device.
+
+**Smart Mirror fields (v10, 30 November 2026).** These support the client's full-screen live tracing: two steps per brow (1 SHAPE, then 2 FILL) with green / red feedback near the pencil tip. Every field is on every `/strokes` response, for both modes and both finishes. **How to build the UI is in `FRONTEND.md`.**
+
+| Field | What it is | Used for |
+|---|---|---|
+| `brows.<side>.outline[].segment` | Segment id 0–15 in drawing order: top edge head→tail is 0–7, bottom edge tail→head is 8–15. Also on each `strokes[]` point. | Colouring only the stretch nearest the pencil tip |
+| `brows.<side>.segments[]` | The 16 segments: `{id, edge, u_from, u_to}` | Tracking which stretches are traced |
+| `brows.<side>.checkpoints[]` | 4 points: `head`, `arch_start`, `peak`, `tail`, with `order` 1–4, `u`, `x`, `y`, `s_ew`, `n_ew` | The numbered mini-map; the calibration dot on 74 |
+| `brows.<side>.hair_strokes[]` | About 14 hair-stroke guides from head to tail, inside the outline, following natural growth. Each has `order`, `u`, `zone` (head / body / tail), `angle_deg` (in the eye-line frame), `length_ew`, `add_zone`, `opacity` (the Ombre ramp; 1.0 in Full) and 4 `points` from root to tip (`x`, `y`, `s_ew`, `n_ew`). | 2 FILL: one stroke shown at a time. REFINE shows only `add_zone: true`. |
+| `brows.<side>.mm_per_ew` / `mm_source` | Millimetres in one of her eye widths, from the iris on her scan (a visible iris is about 11.7 mm). If the iris reading is implausible, it falls back to a typical 30 mm eye width (`typical_eye_width`). On the test photo: 26.7 and 27.2 mm. | Turning 1.5 mm / 2.5 mm into eye widths |
+| `brows.<side>.max_tail_s_ew` | The furthest the tail may run (eye widths), where her face edge stops it. `null` if the face outline isn't visible at brow height. | Clamping the live overlay and the LENGTH + control on 74 |
+| `tracing_tolerance` | `{"green_mm": 1.5, "red_mm": 2.5, "hold_ms": 200}`. Also in `GET /v1/config`. Can be changed on the server (`ARCH_TRACE_GREEN_MM`, `ARCH_TRACE_RED_MM`, `ARCH_TRACE_HOLD_MS`) without an app release. | The dead band and the debounce |
+| `steps` | `shape`, then `fill` | The step label |
+
+The pencil tip itself is tracked on the phone: MediaPipe Hand Landmarker, plus one calibration touch on 74 (`FRONTEND.md` section 5). Tests: `tests/test_smart_mirror.py`.
 
 ### 7.2 Ombre
 
@@ -458,15 +473,15 @@ Unless a screen says otherwise, every call needs `Authorization: Bearer`.
 
 | Screen | Name | Endpoint(s) | Notes |
 |---|---|---|---|
-| 73 | Setup Check | No backend (AR). Fetch the guide line now: `GET /v1/tracing/sessions/{id}/strokes` | Session created on 36a. Draw the guide as a thin gold line (section 7.1) |
+| 73 | Setup Check | No backend (AR). Fetch the guide line now: `GET /v1/tracing/sessions/{id}/strokes` | Session created on 36a. **BEGIN on 36a opens the live camera here.** Full-screen Smart Mirror: `FRONTEND.md` |
 | 73a | Setup light too low | No backend (AR) | |
-| 74 / 74a | Position & Adjust (portrait / landscape) | No backend (AR) | Measurements from `GET /v1/styles` |
-| 75-01 to 75-10 | SCULPT stages | `PATCH /v1/tracing/sessions/{id}` with `stage`; guide line from `/strokes` | Stages only move forward. Thin gold line, never a patch (7.1) |
+| 74 / 74a | Position & Adjust (portrait / landscape) | No backend (AR) | Pencil calibration on checkpoint 1. The LENGTH + control is clamped to `max_tail_s_ew` (`FRONTEND.md` 4.4, 5.2). |
+| 75-01 to 75-10 | SCULPT stages | `PATCH /v1/tracing/sessions/{id}` with `stage`; guide line from `/strokes` | 1 SHAPE then 2 FILL per brow, with green / red on the nearest segment (7.1, `FRONTEND.md` 6 to 8). Stages only move forward. |
 | 75a | Interrupted | No backend | |
 | 75b / 75c / 75e / 75f | Light low, tracking lost, hand occlusion, recovery | No backend (AR). Report failures with `PATCH /v1/tracing/sessions/{id}` and `event: tracking_failed` → 49c | |
 | 75d | Exit Confirmation | LEAVE SESSION → `POST /v1/tracing/sessions/{id}/leave` → 36 | |
 | 75g | Landscape tracing | No backend | |
-| 76-01 to 76-10 | REFINE stages | `PATCH /v1/tracing/sessions/{id}` with `stage`; guide line from `/strokes` | Add zones only, as a thin gold line (7.1) |
+| 76-01 to 76-10 | REFINE stages | `PATCH /v1/tracing/sessions/{id}` with `stage`; guide line from `/strokes` | Add zones only: `add_zone` outline points in SHAPE, `add_zone` hair strokes in FILL (7.1, `FRONTEND.md`) |
 | 77 | Tracing · Completion | FINISH → `POST /v1/tracing/sessions/{id}/complete`; SAVE LOOK → `POST /v1/tracing/sessions/{id}/save` | |
 
 ### 78 to 94 · Deletion, notifications, errors, library
@@ -500,7 +515,7 @@ No screens in this range appear in the client's screen map or in spec Draft 3.2,
 | Purpose | Endpoint |
 |---|---|
 | Refresh an expired access token | `POST /v1/auth/refresh` |
-| Prices, refund wording, feature flags | `GET /v1/config` |
+| Prices, refund wording, feature flags, `tracing_tolerance` | `GET /v1/config` |
 | All styles, colours, intensities, modes and face shapes with display names | `GET /v1/catalogue` |
 | Her membership tier and renewal date | `GET /v1/me/entitlements` |
 
@@ -519,7 +534,8 @@ No screens in this range appear in the client's screen map or in spec Draft 3.2,
 | Web payments (66, 69) | No provider chosen. Checkout returns 503. |
 | Email and SMS | Two-factor codes and reset links are emailed, and phone codes go through Twilio once its keys are set. If a two-factor or phone code can’t be sent, the answer is 503 `EMAIL_NOT_SENT` or `SMS_NOT_SENT` (route 88). Every other email (reset link, deletion, contact, membership) goes out just after the reply, so those calls never wait on the mail server. `@example.com` addresses are never emailed. |
 | HTTPS | The API is still plain HTTP on an IP address. iOS needs HTTPS on a domain. This is an infrastructure action (nginx, certificate, Cloudflare DNS), written out in `BACKEND_FIXES.md` Round 6. It is not done yet. |
-| `/strokes` | Live on production (8010). On staging (8011) it answers 404 until 8011 is updated (10.3, 11.3). |
+| `/strokes` | Live on production (8010) without the v10 Smart Mirror fields. Both ports need this commit deployed (10.3) before the app can use `segments`, `checkpoints`, `hair_strokes`, `mm_per_ew`, `max_tail_s_ew` and `tracing_tolerance`. On staging (8011), `/strokes` answers 404 until it is updated. |
+| Smart Mirror pencil tip | The tip is estimated from the hand (MediaPipe) on the phone. Its real error must be measured on devices before the client sees green / red. The band can then be tuned on the server. See `FRONTEND.md` 5. |
 | Stroke detection (75-02 to 75-06) | Telling her when her real pencil stroke leaves the guide needs the app to see what she has drawn. Nothing in the current stack does that (specification question 5). Waiting on a client decision. Don't fake the indicator. |
 | Finger-drawn guide (45 to 49c) | Kept only as the 49c fallback: open it only after `tracking_failed`. Waiting on the client's written answer. |
 | Wording | User-facing strings use the typographic apostrophe (’). Show them as they come back. |

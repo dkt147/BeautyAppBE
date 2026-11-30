@@ -55,9 +55,9 @@ def test_strokes_every_mode_and_finish(mode, style, finish):
     n = 0
     for side in ("right", "left"):
         b = j["brows"][side]
-        assert set(b) == {"outline", "centre_line", "zones"}
+        assert set(b) >= {"outline", "centre_line", "zones", "segments", "checkpoints", "hair_strokes", "mm_per_ew", "max_tail_s_ew"}
         for p in b["outline"]:
-            assert set(p) == {"x", "y", "u", "edge", "s_ew", "n_ew", "add_zone"}
+            assert set(p) == {"x", "y", "u", "edge", "segment", "s_ew", "n_ew", "add_zone"}
             assert 0 <= p["x"] <= 1 and 0 <= p["y"] <= 1
         n += len(b["outline"])
         for z in b["zones"]:                                         # REFINE draws only these runs
