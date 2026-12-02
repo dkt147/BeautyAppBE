@@ -157,3 +157,45 @@ def test_crop_keeps_its_shape_at_the_photo_edge():
         bw, bh = box[2] - box[0], box[3] - box[1]
         assert abs(out.shape[1] / out.shape[0] - bw / bh) < 0.01, (box, out.shape)
         assert out.shape[0] <= 600 and out.shape[1] <= 500
+
+
+# ------------------------------------------------- demo feedback (Dec 2026): renders
+
+def _brow_luma(mode, intensity, finish):
+    import glob, cv2
+    from app.catalogue.measurements import load_measurements
+    from app.rendering.brow_renderer import BrowRenderer
+    from app.vision.brow_measure import read_natural_brow
+    from app.vision.landmarks import detect
+    M = load_measurements()
+    img = cv2.imread(PHOTO)
+    lm = detect(img)[0].astype(np.float64)
+    nat = {s: read_natural_brow(img, lm, s) for s in ("right", "left")}
+    out, geos = BrowRenderer().render(img, lm, M.style("arch"), M.peak_pct("arch", "oval"), M.plateau("arch", "oval"),
+                                      C.COLOUR_BY_ID["dark_brown"]["hex"], intensity, mode, seed=7,
+                                      naturals=nat, finish=finish)
+    g = geos["right"]; k = len(g["s"]) // 4; fr = g["frame"]
+    L = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+
+    def mean(lo, hi):
+        poly = np.concatenate([fr.to_image(g["s"][lo:hi], g["top"][lo:hi]),
+                               fr.to_image(g["s"][lo:hi][::-1], g["bottom"][lo:hi][::-1])])
+        m = np.zeros(L.shape, np.uint8); cv2.fillPoly(m, [np.round(poly).astype(np.int32)], 1)
+        return float(L[m.astype(bool)].mean())
+    return mean(0, len(g["s"])), mean(0, k)
+
+
+import os  # noqa: E402
+import pytest  # noqa: E402
+PHOTO = os.getenv("ARCH_TEST_PHOTO")
+
+
+@pytest.mark.skipif(not PHOTO, reason="set ARCH_TEST_PHOTO to a face photo")
+@pytest.mark.parametrize("mode", ["refine", "reshape"])
+def test_ombre_and_intensities_are_clearly_different(mode):
+    full_body, full_head = _brow_luma(mode, "defined", "full")
+    _, ombre_head = _brow_luma(mode, "defined", "ombre")
+    assert ombre_head - full_head > 25, (mode, ombre_head, full_head)          # was 5 in Refine
+    under, _ = _brow_luma(mode, "understated", "full")
+    deli, _ = _brow_luma(mode, "deliberate", "full")
+    assert under - deli > 25, (mode, under, deli)                              # was 20 in Refine

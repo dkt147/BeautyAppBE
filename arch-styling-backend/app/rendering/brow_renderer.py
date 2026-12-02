@@ -65,6 +65,9 @@ TEXTURES = {
 }
 
 INTENSITY_LEVEL = {"understated": 0.35, "defined": 0.65, "deliberate": 0.95}
+# Ombre: strength at the head (u = 0), rising to full from 60% of the length.
+# 0.28 read as "the same as Full" on a phone (demo feedback, Dec 2026).
+OMBRE_HEAD = 0.18
 
 
 def _smoothstep(x):
@@ -224,19 +227,30 @@ class BrowRenderer:
         new_mask = self._poly_mask(poly_new - off, rh, rw, blur=0.08 * T0 / tex.crisp)
         existing = hair_map(original[y0:y1, x0:x1], T0)
 
+        ramp = self._ombre_ramp(frame, geo, off, rh, rw) if finish == "ombre" else None
         if mode == "reshape":
             roi = self._conceal(roi, nb, frame, T0, off, new_mask, inner_keep=0.25)
         else:
             outside = 1.0 - self._poly_mask(poly_new - off, rh, rw, blur=0.12 * T0, dilate=0.12 * T0)
             roi = self._conceal(roi, nb, frame, T0, off, outside, inner_keep=0.0, only_mask=True)
+            if ramp is not None:
+                # Demo feedback (Dec 2026): in Refine her own dark hairs at the
+                # head hid the Ombre fade, so Full and Ombre looked the same.
+                # Soften her head hairs toward skin along the same ramp.
+                roi = self._conceal(roi, nb, frame, T0, off, (1.0 - ramp) * 0.95, inner_keep=0.0,
+                                    only_mask=True)
 
         # intensity: fill weight + colour density only
         k = (level - 0.35) / 0.60          # 0 at Understated, 1 at Deliberate
         fill_scale = 1.4 * level / 0.65
         hair_frac = 0.55 + 0.45 * k
-        hair_op = 0.78 + 0.22 * k
+        # Reshape replaces her brow, so even Understated needs real-looking
+        # hairs, not grey wisps (demo feedback: "white, patchy sticker").
+        hair_op = (0.88 + 0.12 * k) if mode == "reshape" else (0.78 + 0.22 * k)
         if mode == "refine":
-            fill_scale *= 0.45
+            # Demo feedback: Compare showed no difference in Refine. Spread the
+            # fill from a light touch (Understated) to dense (Deliberate).
+            fill_scale *= 0.45 * (0.55 + 0.90 * k)
             hair_frac *= 0.55
 
         fill_a = self._fill_alpha(frame, geo, off, rh, rw, rng, tex) * tex.fill * fill_scale
@@ -245,8 +259,7 @@ class BrowRenderer:
         hair_a *= hair_op
         reach = self._poly_mask(poly_new - off, rh, rw, blur=0.10 * T0, dilate=0.10 * T0 / tex.crisp)
         hair_a *= reach
-        if finish == "ombre":
-            ramp = self._ombre_ramp(frame, geo, off, rh, rw)
+        if ramp is not None:
             fill_a = fill_a * ramp
             hair_a = hair_a * ramp
 
@@ -258,7 +271,9 @@ class BrowRenderer:
 
         tint_existing = None
         if mode == "refine":
-            tint_existing = existing * self._poly_mask(poly_new - off, rh, rw, blur=0.1 * T0) * (0.25 + 0.35 * k)
+            tint_existing = existing * self._poly_mask(poly_new - off, rh, rw, blur=0.1 * T0) * (0.10 + 0.55 * k)
+            if ramp is not None:
+                tint_existing = tint_existing * ramp
         roi = self._composite(roi, fill_a, hair_a, hair_tone, T0, colour, level, tint_existing)
         img[y0:y1, x0:x1] = roi
         return img
@@ -272,7 +287,7 @@ class BrowRenderer:
         pix = np.stack([xs + off[0], ys + off[1]], axis=-1).astype(np.float64)
         s_loc = frame.to_local(pix)[..., 0]
         u = (s_loc - geo["s"][0]) / max(geo["L"], 1e-6)
-        return (0.28 + 0.72 * _smoothstep(u / 0.6)).astype(np.float32)
+        return (OMBRE_HEAD + (1.0 - OMBRE_HEAD) * _smoothstep(u / 0.6)).astype(np.float32)
 
     @staticmethod
     def _estimate_blur(roi):
@@ -304,11 +319,11 @@ class BrowRenderer:
         outside the target (grooming strays)."""
         rh, rw = roi.shape[:2]
         up, lo = nb.upper, nb.lower
-        grow = 0.30 * T0
+        grow = 0.45 * T0                 # past her own head and tail (no leftover tail)
         top_s = np.concatenate([[up[0, 0] - grow], up[:, 0], [up[-1, 0] + grow]])
         top_n = np.concatenate([[up[0, 1]], up[:, 1], [up[-1, 1]]]) + 0.45 * T0
         bot_s = np.concatenate([[lo[0, 0] - grow], lo[:, 0], [lo[-1, 0] + grow]])
-        bot_n = np.concatenate([[lo[0, 1]], lo[:, 1], [lo[-1, 1]]]) - 0.18 * T0
+        bot_n = np.concatenate([[lo[0, 1]], lo[:, 1], [lo[-1, 1]]]) - 0.26 * T0
         region = np.concatenate([frame.to_image(top_s, top_n), frame.to_image(bot_s[::-1], bot_n[::-1])]) - off
         region = self._poly_mask(region, rh, rw, blur=0.30 * T0)
         core = np.concatenate([frame.to_image(up[:, 0], up[:, 1]),
@@ -342,7 +357,7 @@ class BrowRenderer:
         else:
             # replace hair everywhere in the region, but only force a full
             # skin rebuild inside her brow itself (no visible patch edge)
-            amount = region * np.maximum(np.clip(hairness * 1.4, 0.0, 1.0), 0.55 * core)
+            amount = region * np.maximum(np.clip(hairness * 1.4, 0.0, 1.0), 0.80 * core)
             amount *= 1.0 - mask * inner_keep
 
         hp = _luma(f - cv2.GaussianBlur(f, (0, 0), 1.5))

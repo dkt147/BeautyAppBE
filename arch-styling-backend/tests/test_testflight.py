@@ -103,7 +103,7 @@ def test_ombre_render_is_a_gradient_full_is_solid(style):
         dark[fin] = _darkness(img, pts)
     head = np.mean(dark["full"][:8]) - np.mean(dark["ombre"][:8])
     tail = np.mean(dark["full"][-8:]) - np.mean(dark["ombre"][-8:])
-    assert head > 10, (head, tail)            # Ombre head clearly lighter than Full
+    assert head > 15, (head, tail)            # Ombre head clearly lighter than Full
     assert abs(tail) < 3, (head, tail)         # tail at full strength in both
 
 

@@ -168,8 +168,56 @@ def _hair_guides(g, nat, tol):
 def _ombre_opacity(u: float) -> float:
     """The renderer's Ombre ramp (brow_renderer._ombre_ramp): soft at the
     head, full strength from 60% of the length to the tail."""
+    from app.rendering.brow_renderer import OMBRE_HEAD
     x = min(max(u / 0.6, 0.0), 1.0)
-    return round(0.28 + 0.72 * x * x * (3.0 - 2.0 * x), 3)
+    return round(OMBRE_HEAD + (1.0 - OMBRE_HEAD) * x * x * (3.0 - 2.0 * x), 3)
+
+
+# 74 Make it yours: START POINT, LENGTH, THICKNESS per brow (demo feedback,
+# Dec 2026: the controls did nothing). Stored on the session; /strokes applies them.
+PLACEMENT_LIMITS = {"start_ew": (-0.15, 0.15, 0.03), "length": (0.85, 1.15, 0.03), "thickness": (0.70, 1.30, 0.05)}
+PLACEMENT_DEFAULT = {"start_ew": 0.0, "length": 1.0, "thickness": 1.0}
+
+
+def _clamp(name, v):
+    lo, hi, _ = PLACEMENT_LIMITS[name]
+    return round(min(max(float(v), lo), hi), 3)
+
+
+def set_placement(user, sid, brow, start_ew=None, length=None, thickness=None, reset=False) -> dict:
+    """PUT /v1/tracing/sessions/{id}/placement. brow: left, right or both."""
+    s = _get(user, sid)
+    if s["status"] != "active":
+        raise ApiError("SESSION_CLOSED", "This tracing session has ended.", 409)
+    sides = ("right", "left") if brow == "both" else (brow,)
+    pl = s.setdefault("placement", {})
+    for side in sides:
+        cur = dict(PLACEMENT_DEFAULT) if reset else {**PLACEMENT_DEFAULT, **pl.get(side, {})}
+        for name, v in (("start_ew", start_ew), ("length", length), ("thickness", thickness)):
+            if v is not None:
+                cur[name] = _clamp(name, v)
+        pl[side] = cur
+    _save(s)
+    return guide_strokes(user, sid)
+
+
+def _adjust(g, p, ew):
+    """Apply her 74 adjustments to one placed brow (pixels, eye-line frame).
+    Length never takes the tail past her face (max_tail_s)."""
+    import numpy as np
+    if not p or p == PLACEMENT_DEFAULT:
+        return g
+    g = dict(g)
+    s = g["s"] + p["start_ew"] * ew
+    s0 = float(s[0])
+    s = s0 + (s - s0) * p["length"]
+    lim = g.get("max_tail_s")
+    if lim is not None and s[-1] > lim > s0 + 0.5 * ew:
+        s = s0 + (s - s0) * (lim - s0) / (s[-1] - s0)
+    mid = 0.5 * (g["top"] + g["bottom"])
+    half = 0.5 * (g["top"] - g["bottom"]) * p["thickness"]
+    g.update(s=s, top=mid + half, bottom=mid - half, L=float(s[-1] - s[0]))
+    return g
 
 
 def guide_strokes(user, sid) -> dict:
@@ -193,6 +241,7 @@ def guide_strokes(user, sid) -> dict:
     geos = BrowRenderer().guide(image, lm, M.style(r["style"]), M.peak_pct(r["style"], face_shape),
                                 M.plateau(r["style"], face_shape), r["mode"], naturals)
     ombre = r.get("finish") == "ombre"
+    placement = {side: {**PLACEMENT_DEFAULT, **(s.get("placement") or {}).get(side, {})} for side in geos}
 
     def pick(n_pts, total):
         return np.unique(np.linspace(0, total - 1, n_pts).round().astype(int))
@@ -203,6 +252,7 @@ def guide_strokes(user, sid) -> dict:
         # from the scan's own landmarks (EYE[side]: 133-33 right, 362-263 left),
         # the same corners as the frame origin (BACKEND_FIXES item 25c).
         ew = eye_width(lm, side)
+        g = _adjust(g, placement[side], ew)
         idx = pick(GUIDE_POINTS_PER_EDGE, len(g["u"]))
         ring = list(idx) + list(idx[::-1])                        # top head->tail, then bottom tail->head
         edge = ["top"] * len(idx) + ["bottom"] * len(idx)
@@ -281,7 +331,8 @@ def guide_strokes(user, sid) -> dict:
         brows[side] = {"outline": outline, "centre_line": centre, "zones": zones,
                        "segments": segments, "checkpoints": checkpoints, "hair_strokes": hairs,
                        "mm_per_ew": mm, "mm_source": mm_src,
-                       "max_tail_s_ew": round(limit / ew, 3) if limit is not None else None}
+                       "max_tail_s_ew": round(limit / ew, 3) if limit is not None else None,
+                       "placement": placement[side]}
         strokes += [{"x": p["x"], "y": p["y"], "brow": side, "u": p["u"], "add_zone": p["add_zone"],
                      "segment": p["segment"]} for p in outline]
     return {
@@ -295,6 +346,8 @@ def guide_strokes(user, sid) -> dict:
         "strokes": strokes,
         "brows": brows,
         "tracing_tolerance": config.TRACING_TOLERANCE,
+        "placement_controls": {k: {"min": v[0], "max": v[1], "step": v[2], "default": PLACEMENT_DEFAULT[k]}
+                               for k, v in PLACEMENT_LIMITS.items()},
         "steps": [{"id": "shape", "label": "1 SHAPE",
                    "draw": "brows.<side>.outline (REFINE: add_zone points only), green / red per segment"},
                   {"id": "fill", "label": "2 FILL",

@@ -85,7 +85,7 @@ def test_strokes_smart_mirror_fields(mode, style, finish):
         bot = sorted((q["s_ew"], q["n_ew"]) for q in b["outline"] if q["edge"] == "bottom")
         for x in hs:
             assert len(x["points"]) == 4 and x["length_ew"] > 0 and x["zone"] in ("head", "body", "tail")
-            assert x["opacity"] == 1.0 if finish == "full" else 0.27 < x["opacity"] <= 1.0
+            assert x["opacity"] == 1.0 if finish == "full" else 0.17 < x["opacity"] <= 1.0
             for q in x["points"]:
                 t = np.interp(q["s_ew"], [a for a, _ in top], [n for _, n in top])
                 bb = np.interp(q["s_ew"], [a for a, _ in bot], [n for _, n in bot])
@@ -96,3 +96,58 @@ def test_strokes_smart_mirror_fields(mode, style, finish):
         assert b["max_tail_s_ew"] is not None
         assert max(q["s_ew"] for q in b["outline"]) <= b["max_tail_s_ew"] + 0.002
         assert abs(cp[3]["s_ew"] * ew - max(q["s_ew"] for q in b["outline"]) * ew) < 0.01 * ew
+
+
+# ------------------------------------------------- 74 Make it yours (demo, Dec 2026)
+
+def _session(mode="reshape", style="bold", finish="full"):
+    e = f"pl-{uuid.uuid4().hex[:8]}@example.com"
+    h = {"Authorization": "Bearer " + c.post("/v1/auth/register", json={
+        "name": "Mary", "email": e, "password": PW, "confirm_password": PW}).json()["access_token"]}
+    member(h)
+    c.post("/v1/consent", json={"type": "face_scan"}, headers=h)
+    with open(PHOTO, "rb") as f:
+        sid = c.post("/v1/scans", files={"photo": ("f.jpg", f, "image/jpeg")}, headers=h).json()["scan_id"]
+    ts = c.post("/v1/tracing/sessions", headers=h, json={"scan_id": sid, "style": style, "mode": mode,
+                                                          "finish": finish, "intensity": "defined"}).json()
+    return h, ts["session"]["id"]
+
+
+def _extent(b):
+    ss = [p["s_ew"] for p in b["outline"]]
+    th = sum(q["thickness"] for q in b["centre_line"])
+    return min(ss), max(ss), th
+
+
+@needs_photo
+def test_placement_controls_change_one_brow_and_respect_the_face():
+    h, ts = _session()
+    base = c.get(f"/v1/tracing/sessions/{ts}/strokes", headers=h).json()
+    assert set(base["placement_controls"]) == {"start_ew", "length", "thickness"}
+    assert base["brows"]["left"]["placement"] == {"start_ew": 0.0, "length": 1.0, "thickness": 1.0}
+    r = c.put(f"/v1/tracing/sessions/{ts}/placement", headers=h,
+              json={"brow": "left", "thickness": 1.3, "start_ew": 0.06, "length": 9})   # length clamped
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["brows"]["left"]["placement"] == {"start_ew": 0.06, "length": 1.15, "thickness": 1.3}
+    assert j["brows"]["right"] == base["brows"]["right"]                       # other brow untouched
+    h0, t0, th0 = _extent(base["brows"]["left"])
+    h1, t1, th1 = _extent(j["brows"]["left"])
+    assert h1 > h0 + 0.04 and th1 > th0 * 1.2
+    assert t1 <= j["brows"]["left"]["max_tail_s_ew"] + 0.002                   # never past her face
+    # the same guide comes back on a later GET; RESET PLACEMENT restores it
+    assert c.get(f"/v1/tracing/sessions/{ts}/strokes", headers=h).json()["brows"]["left"] == j["brows"]["left"]
+    back = c.put(f"/v1/tracing/sessions/{ts}/placement", headers=h, json={"brow": "both", "reset": True}).json()
+    assert back["brows"]["left"]["outline"] == base["brows"]["left"]["outline"]
+    # the second brow can be edited too
+    rr = c.put(f"/v1/tracing/sessions/{ts}/placement", headers=h, json={"brow": "right", "thickness": 0.7}).json()
+    assert _extent(rr["brows"]["right"])[2] < _extent(base["brows"]["right"])[2] * 0.8
+    assert c.put(f"/v1/tracing/sessions/{ts}/placement", headers=h, json={"brow": "middle"}).status_code == 422
+
+
+@needs_photo
+def test_placement_refused_after_the_session_ends():
+    h, ts = _session()
+    c.post(f"/v1/tracing/sessions/{ts}/leave", headers=h)
+    r = c.put(f"/v1/tracing/sessions/{ts}/placement", headers=h, json={"brow": "left", "length": 1.1})
+    assert r.status_code == 409 and r.json()["code"] == "SESSION_CLOSED"

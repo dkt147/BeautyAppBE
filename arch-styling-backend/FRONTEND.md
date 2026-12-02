@@ -1,3 +1,109 @@
+## Demo Fixes (Client Feedback)
+
+From the client's test of the latest build, before the live demo. **Every item here is app-side.** The backend fixes for this round are listed at the end (D9) and need the server deploy. Do D1 to D3 first: without them, tracing, the product the client sells, can't be shown.
+
+### D1 · Tracing opens a live camera on HER face, not a static image (36a → 73 → 74 → 75 / 76)
+
+- **Today:** BEGIN TRACING shows a still picture, so she can't see herself or trace.
+- **Fix:**
+  - 73 to 77 must show the **live front camera**, full screen. No bundled image, and no scan photo.
+  - Start the camera and MediaPipe Face Landmarker on 73.
+  - Draw the gold guide on the live frame from `GET /v1/tracing/sessions/{id}/strokes`, using `s_ew` / `n_ew` and the live eye corners (section 4 below).
+  - Green / red near the pencil, and the SHAPE → FILL steps, are in sections 5 to 7.
+- **If the live camera cannot be shown in the demo,** say so beforehand. Don't show a still image as if it were tracing.
+
+### D2 · Trace Mode Interaction: the buttons are dead (fix the state management)
+
+On 74, START POINT − / +, LENGTH − / +, THICKNESS − / + and RESET PLACEMENT do nothing. On 75 / 76, PAUSE, ZOOM and BROW DONE do nothing.
+
+1. **Keep one state object for the session:**
+   - `session_id`, `type` (sculpt / refine) and the last `/strokes` response;
+   - `activeBrow` (`left` / `right`), `step` (`shape` / `fill`) and `stage` (`75-01`…);
+   - `paused`, `zoom`, and per-brow progress (traced segments, current hair stroke).
+   
+   Every button changes this state, and the view re-renders from it. No button may hold its own hidden state.
+2. **74 placement controls now have a backend call.** Each tap sends `PUT /v1/tracing/sessions/{id}/placement` with `{"brow": activeBrow, "start_ew" | "length" | "thickness": newValue}`.
+   - **RESET PLACEMENT** sends `{"brow": activeBrow, "reset": true}`.
+   - Every call returns the **whole updated guide** (same shape as `/strokes`). Replace the stored response and redraw at once.
+   - Step sizes and limits come from `placement_controls`: START POINT ±0.15 in 0.03 steps; LENGTH 0.85–1.15 in 0.03 steps; THICKNESS 0.70–1.30 in 0.05 steps.
+   - At a limit, disable that − or + button.
+   - **LENGTH + can't take the tail past her face:** the server clamps it to `max_tail_s_ew`.
+   - Current values are in `brows.<side>.placement`. Show them (for example a small dot scale).
+   - Debounce taps to about 150 ms, and drop older responses.
+3. **PAUSE** sets `paused`:
+   - freeze the guide and the feedback;
+   - send `PATCH …` `{"stage": "75-09"}` (or `76-09`), or `{"event": "paused"}` on the first brow;
+   - the button becomes RESUME.
+4. **ZOOM − / +** changes `zoom` (1.0×–2.5×). Scale the camera view around the active brow, and keep the guide on it.
+5. **BROW DONE** ends the current step. SHAPE → FILL (stage 06); FILL → brow complete (stage 07, which shows NEXT BROW).
+6. **× (exit)** → 75d: KEEP TRACING and **LEAVE SESSION** (`POST …/leave` → 36).
+
+### D3 · Second Brow: switching and editing both brows
+
+- **The LEFT / RIGHT pill** sets `activeBrow`. Both brows are always in `/strokes` (`brows.left`, `brows.right`), and each has its own `placement`.
+- **NEXT BROW** (75-07) and **CONTINUE** (75-08) switch `activeBrow` to the other brow. Send stage 08.
+- **The 74 controls act on `activeBrow` only.** THICKNESS on the second brow must send `"brow": "<that brow>"`. Use `"both"` only for a "match both" action, if you add one.
+- Remember `left` / `right` are **her** brows. On the mirrored front-camera preview, her right brow appears on the screen's right. Label the pill by her side.
+
+### D4 · Save Flow: make saving obvious
+
+On SAVE THIS LOOK (37) and on 77 SAVE LOOK:
+1. disable the button and show a spinner on it;
+2. on success, show the drawn confirmation (38 "Saved.", or 77 state 2), with the look name and a short haptic;
+3. on error, open the `route_to` screen (64 for `MEMBERSHIP_REQUIRED`, 88 for 5xx).
+
+Never leave the screen unchanged after a tap.
+
+### D5 · Realism / Patches: no white sticker
+
+The server's try-on images are complete JPEG photos of her face (no transparency). They must be shown **as they are**:
+- **No overlay** of a brow PNG on top of another photo. No blend modes, no tint, and no extra alpha on the image view.
+- Image view background black. Aspect-fill, never stretched (P3 above).
+- **For the live overlay on 29 to 37 and in tracing,** if the app draws its own brow:
+  - use premultiplied alpha (iOS: `CGImageAlphaInfo.premultipliedLast`; Android: `Bitmap.Config.ARGB_8888` with `isPremultiplied = true`);
+  - draw hair strokes in the chosen colour with alpha ≤ 0.85, and a soft 1–2 px feather;
+  - a white or light fringe means straight (non-premultiplied) alpha, or a PNG exported with a white matte. Re-export with a transparent matte.
+- **Ombre:** use the `opacity` values (`centre_line`, `hair_strokes`) as alpha. They now start at 0.18 at the head.
+
+### D6 · Mirror View Text: larger and readable
+
+On 73 to 77, every prompt ("Follow the line.", "Bring this stroke back to the guide.", "Your place is held."…):
+- **Title:** Cormorant Garamond italic, **22 pt**, full white.
+- **Second line:** Montserrat Medium, **14 pt**, full white at 90%.
+- **Control labels** (PAUSE, ZOOM, BROW DONE, START POINT…): Montserrat SemiBold, **12 pt**, full white, on the translucent bar (`#080808` at 70%, blurred), never directly on the face.
+- **Readability:** a text shadow of black at 60%, 0 / 1 pt offset, 4 pt blur. Minimum contrast 4.5:1 on the bar.
+
+### D7 · Unexpected Navigation: after FINISH
+
+- **FINISH** on 75-10 / 76-10: `POST /v1/tracing/sessions/{id}/complete`, then open **77 Tracing · Completion** (state 1).
+  - Don't go to Home, 36 or the finger guide.
+  - 77 shows **her** image (T9 above).
+- **On 77:**
+  - **SAVE LOOK:** `POST …/save` (spinner, D4) → 77 state 2.
+  - **LOOKS GOOD** → 20.
+  - **State 2:** VIEW IT IN MY LOOKS → 50 (TRACED tab); LOOKS GOOD → 20.
+- **If `/complete` answers 409 because stage 10 wasn't reached:** send `{"stage": "75-10"}` first, then complete.
+
+### D8 · Compare (35b) and Full / Ombre (29): show the server's pictures
+
+- The server now renders clearly different Understated, Defined and Deliberate looks, and a visibly fading Ombre, in both REFINE and RESHAPE.
+- If the app still shows no difference, it isn't using the new image:
+  - re-request on every change;
+  - key the image cache by `scan_id + style + intensity + mode + finish + colour` (Y1, Y11 above).
+
+### D9 · Backend changes this round (local commit, needs the server deploy)
+
+- **Ombre:** the head now starts at 18% strength instead of 28%. In REFINE, her own head hairs are softened too.
+  - The Ombre head is now about **61** grey levels lighter than Full in REFINE (was 5) and **38** in RESHAPE (was 32).
+- **Intensities in REFINE:** Understated is a light touch and Deliberate is dense, about **32** grey levels apart (was 20). RESHAPE is about 44.
+- **RESHAPE realism:**
+  - Understated hairs are firmer, so they're no longer grey and wispy.
+  - Her own brow is covered more fully under the new shape (wider at head and tail, and deeper below), so no ghost of her old brow shows.
+- **New call `PUT /v1/tracing/sessions/{id}/placement`** for the 74 controls, per brow, with a face-edge clamp. `/strokes` returns `placement` per brow and `placement_controls`.
+- **Old renders are not reused:** the render cache version moved to r4, so every try-on picture is drawn again with these fixes.
+
+---
+
 ## Client Review 1 (29 Nov 2026) - Frontend Action Items
 
 Source: `ARCH_Build_Review_First_Findings.pdf` (Build 7 on TestFlight, checked against the 7 November walkthrough). The client's "page" numbers are walkthrough pages; the screen numbers below are the screen map's. Work top to bottom: **P0 blocks the client's test**.

@@ -1,7 +1,7 @@
 # ARCH Backend · Frontend Handover
 
 **For:** the frontend (mobile) team.
-**Handover version:** v10.1, 30 November 2026 (client review 1 fixes: section 12). **Smart Mirror tracing:** `/strokes` now returns everything the full-screen live tracing needs (section 7.1, "Smart Mirror fields"). The UI build guide for 36a and 73 to 77 is in **`FRONTEND.md`**. v9 (24 November): every backend call for screens 12 to 94 was verified end to end on a real face photo (section 11). It includes the Live Brow Experience Specification, Draft 3.2.
+**Handover version:** v11, 2 December 2026 (demo fixes: rendering, Compare, tracing placement; section 13). v10.1, 30 November 2026: client review 1 fixes (section 12). **Smart Mirror tracing:** `/strokes` now returns everything the full-screen live tracing needs (section 7.1, "Smart Mirror fields"). The UI build guide for 36a and 73 to 77 is in **`FRONTEND.md`**. v9 (24 November): every backend call for screens 12 to 94 was verified end to end on a real face photo (section 11). It includes the Live Brow Experience Specification, Draft 3.2.
 **Deployed?** Partly. Production (8010) runs the Round 6 code: `/strokes`, the item 16 and 24 fixes, and both iOS app ids. Staging (8011) still runs code from before 19 November, so `/strokes` answers 404 there. The 23 November changes in section 10 are on neither port yet. Section 10.3 lists the deploy steps; **read 11.3 before the client's TestFlight test.**
 **Sources:** ARCH Visual Screen Map (30 October 2026), `docs/SCREEN_API_MAP.md`, `API-STATUS.md` and the client's Draft 3.2 change list.
 
@@ -702,4 +702,44 @@ The frontend items are at the top of `FRONTEND.md`.
 | Questions for the client | The names of the eight colours; LEFT / RIGHT tabs on 74; a sign-up code step (02); the postal address for the email footer; the Apple and Google sign-in IDs. |
 
 Tests: `tests/test_client_review_1.py`.
+
+---
+
+## 13. Demo fixes (2 December 2026)
+
+The client's feedback on the latest build: brows looked like a "white, patchy sticker", Full and Ombre looked identical, Reshape sat oddly, Compare showed no difference, and the tracing controls did nothing. **Measured** on a real face photo, Arch, Defined, Dark Brown, right brow. "Grey levels" means the brow's mean brightness, from 0 to 255.
+
+| Problem | Cause found | Fix | Before → after |
+|---|---|---|---|
+| Full and Ombre look the same | In REFINE (the starting mode), her own dark hairs at the head hid the fade. | The Ombre head starts at 18% strength (was 28%). In REFINE, her own head hairs are softened along the same ramp and recoloured less. `/strokes` opacities use the same ramp. | Ombre head lighter than Full: REFINE **5 → 61**, RESHAPE **32 → 38** |
+| Compare (35b): Understated ≈ Deliberate | In REFINE, the fill barely changed with intensity. | The REFINE fill now runs from a light touch to dense, and recolouring of her own hairs runs from 10% to 65%. | Understated vs Deliberate gap: REFINE **20 → 32**; RESHAPE about 44 (kept) |
+| RESHAPE: grey, patchy, sticker-like | Understated hairs at 78% opacity read as grey over the rebuilt skin. A thin band of her natural brow stayed visible under the new one. | RESHAPE hairs at 88–100% opacity. The cover of her own brow reaches further past head and tail, and deeper below, with a firmer rebuild inside it. | Checked by eye on the render grid |
+| Old pictures shown | Cached renders | The render cache version moved to `r4`, so every try-on picture is drawn again. | |
+| 74 controls do nothing | No backend for START POINT / LENGTH / THICKNESS / RESET | New `PUT /v1/tracing/sessions/{id}/placement` (below) | |
+
+RESHAPE placement itself was checked: the new brow's centre line is fitted to her own brow from head to peak, it stays above the eyelid, and its tail stays inside her face (sections 7.3 and 7.1). A "white sticker" in the app is an app-side display problem: see `FRONTEND.md` D5.
+
+**Tracing API: locked and verified for both brows.**
+- `GET /v1/tracing/sessions/{id}/strokes` always returns `brows.left` and `brows.right`, each complete:
+  - `outline` (with `segment`), `segments`, `checkpoints`, `hair_strokes` and `centre_line`;
+  - `zones`, `mm_per_ew`, `max_tail_s_ew`;
+  - new: `placement` (that brow's 74 adjustments).
+- The top level adds `placement_controls` (min, max, step and default for each control).
+- **`PUT /v1/tracing/sessions/{id}/placement`:**
+
+  | Field | Value |
+  |---|---|
+  | `brow` (required) | `left`, `right` or `both` |
+  | `start_ew` | −0.15 to 0.15 eye widths |
+  | `length` | 0.85 to 1.15 |
+  | `thickness` | 0.70 to 1.30 |
+  | `reset` | `true` restores the style's own placement |
+
+  - Values are clamped. LENGTH never takes the tail past `max_tail_s_ew`.
+  - It answers with the whole updated guide. The adjustments stay on the session, so a later `/strokes` returns the same guide.
+  - Members only. 409 `SESSION_CLOSED` after the session ends; 422 for any other `brow`.
+
+Tests: `tests/test_smart_mirror.py` (placement: one brow changes and the other doesn't, the face clamp, reset, second brow, closed session) and `tests/test_client_review_1.py` (Ombre and intensity gaps in both modes, on the face photo). The suite: 167 passed with `ARCH_TEST_PHOTO`.
+
+**What the server can't do:** the live camera, finding the pencil tip, green / red feedback and drawing on 73 to 77 all run on the phone (`FRONTEND.md` D1, sections 4 to 7). The backend only supplies the guide geometry and the settings.
 

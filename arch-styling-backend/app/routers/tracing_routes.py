@@ -89,6 +89,21 @@ def session_strokes(session_id: str, user: User = Depends(current_user)):
     return T.guide_strokes(user, session_id)
 
 
+class PlacementIn(BaseModel):
+    brow: Literal["left", "right", "both"] = Field(..., description="Her left or right brow (anatomical), or both")
+    start_ew: Optional[float] = Field(None, description="START POINT: head moved along the eye line, eye widths (-0.15 to 0.15)")
+    length: Optional[float] = Field(None, description="LENGTH: scale, 0.85 to 1.15 (never past her face edge)")
+    thickness: Optional[float] = Field(None, description="THICKNESS: scale, 0.70 to 1.30")
+    reset: bool = Field(False, description="RESET PLACEMENT: back to the style's own placement")
+
+
+@router.put("/v1/tracing/sessions/{session_id}/placement", tags=[TAG],
+            summary="74 Make it yours: START POINT / LENGTH / THICKNESS / RESET for one brow or both -> the new guide")
+def session_placement(session_id: str, body: PlacementIn, user: User = Depends(current_user)):
+    _member(user)
+    return T.set_placement(user, session_id, body.brow, body.start_ew, body.length, body.thickness, body.reset)
+
+
 @router.post("/v1/tracing/sessions/{session_id}/complete", tags=[TAG],
              summary="FINISH -> 77 (state 2 if the look was saved on 37, else state 1)")
 def complete_session(session_id: str, user: User = Depends(current_user)):
