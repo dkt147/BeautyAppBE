@@ -100,6 +100,13 @@ MAX_UPLOAD_MB = float(os.getenv("ARCH_MAX_UPLOAD_MB", "8"))
 LIBRARY_CDN_BASE = os.getenv("ARCH_LIBRARY_CDN_BASE", "").rstrip("/")
 LIBRARY_MANIFEST = Path(os.getenv("ARCH_LIBRARY_MANIFEST",
                                   ROOT / "app" / "catalogue" / "data" / "library_manifest.csv"))
+# The client's WebP files on this server (tools/import_library.py). Used for
+# the 29 tiles / preview (served at /library/... when there is no CDN) and as
+# the real photographed hair in the try-on render. Empty folder = procedural hair.
+LIBRARY_DIR = Path(os.getenv("ARCH_LIBRARY_DIR", DATA_DIR / "library"))
+# Try-on hair source: "photo" (the client's library hair, warped to her brow)
+# or "procedural" (drawn strokes). Falls back to procedural when a file is missing.
+RENDER_HAIR = os.getenv("ARCH_RENDER_HAIR", "photo")
 
 # ------------------------------------------------------------ media (F2)
 # Face photos, renders and look photos are private. Every /media URL the API

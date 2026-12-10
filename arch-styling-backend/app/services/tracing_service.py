@@ -49,7 +49,11 @@ def _save(s):
 
 
 def _public(s):
-    return {k: v for k, v in s.items() if k != "events"} | {"event_count": len(s.get("events", []))}
+    out = {k: v for k, v in s.items() if k not in ("events", "attempts", "placement_guide_cache")}
+    out["event_count"] = len(s.get("events", []))
+    out["attempts"] = {b: {st: a.get("score") for st, a in steps.items()}
+                       for b, steps in (s.get("attempts") or {}).items()}
+    return out
 
 
 def start(user, recipe: dict, look_id=None, scan=None) -> dict:
@@ -346,6 +350,12 @@ def guide_strokes(user, sid) -> dict:
         "strokes": strokes,
         "brows": brows,
         "tracing_tolerance": config.TRACING_TOLERANCE,
+        "feedback": feedback(),
+        "stabilisation": STABILISATION,
+        "photo": {"url": scan["image"]["url"], "width": w, "height": h,
+                  "use": "Step 0 'photo': trace on this still photo of her (x, y are fractions of it). "
+                         "Nothing moves, so it is the steady option and works without the camera."},
+        "ui": UI,
         "placement_controls": {k: {"min": v[0], "max": v[1], "step": v[2], "default": PLACEMENT_DEFAULT[k]}
                                for k, v in PLACEMENT_LIMITS.items()},
         "steps": [{"id": "shape", "label": "1 SHAPE",
@@ -358,6 +368,231 @@ def guide_strokes(user, sid) -> dict:
                    "finish": "ombre: hair strokes along centre_line, opacity rising from head (u=0) to tail"
                              if ombre else "full: hair strokes at full opacity"},
     }
+
+
+# ------------------------------------------- copybook tracing (client spec, Dec 2026)
+# "AR-Guided Brow Tracing - Interactive Brow Shaping Coach": a thin gold
+# dotted outline on each brow; she traces it (1 SHAPE), then fills it
+# (2 FILL); green on the line, her pencil colour in between, red and heavier
+# off the line; magnifier; Before / After with an accuracy score; Retry or Save.
+
+def feedback():
+    t = config.TRACING_TOLERANCE
+    return {
+        "on_line": {"max_mm": t["green_mm"], "colour": "#2FBF71", "label": "On the line",
+                    "line": "same width as her stroke"},
+        "in_between": {"min_mm": t["green_mm"], "max_mm": t["red_mm"], "colour": "pencil",
+                       "label": "In between - colour holds",
+                       "line": "her chosen brow colour; the colour already shown holds (no flicker)"},
+        "off_line": {"min_mm": t["red_mm"], "colour": "#E5484D", "label": "Off the line",
+                     "line": "heavier: 1.8x her stroke width"},
+        "hold_ms": t["hold_ms"],
+        "measure": "distance from the pencil point to the nearest point of the guide outline (SHAPE), "
+                   "or to the inside of the outline (FILL), in mm via brows.<side>.mm_per_ew",
+    }
+
+
+# Client, demo 9 Dec: "the line moves again and again". The guide must sit
+# still on her brow. These are the settings the app uses; see FRONTEND_TRACING_STYLING.md.
+STABILISATION = {
+    "anchor_landmarks": {"right": {"inner": 133, "outer": 33}, "left": {"inner": 362, "outer": 263},
+                         "rotation_reference": [168, 6], "why": "eye corners place the frame; the nose "
+                         "bridge steadies its angle. Never anchor on brow landmarks (they move as she draws)."},
+    "filter": {"type": "one_euro", "applied_to": "the frame (origin x, origin y, scale, angle), not to each point",
+               "min_cutoff": 0.8, "beta": 0.005, "d_cutoff": 1.0},
+    "dead_zone": {"move_ew": 0.025, "scale_pct": 2.0, "angle_deg": 1.2,
+                  "rule": "keep the last frame until her face moves more than this; then ease to the new "
+                          "frame over 120 ms"},
+    "lock_on_begin_tracing": True,
+    "freeze_when": ["hand over the brow (75e)", "PAUSE", "face lost (75c): hide, do not drift"],
+    "strokes_live_in_face_space": "store every drawn point as (s_ew, n_ew) of the active brow; redraw from "
+                                  "the smoothed frame each frame, so her lines stay on her brow when she moves",
+    "photo_mode": "tracing on photo.url never moves at all",
+}
+
+UI = {
+    "start_brow": "left",
+    "brow_toggle": ["left", "right"],
+    "move_to_next": "Move to Right",
+    "progress": [{"id": "shape", "label": "1 SHAPE"}, {"id": "fill", "label": "2 FILL"}],
+    "status_line": "{Left|Right} Brow Active",
+    "toolbar": ["draw", "erase", "undo", "reset", "done"],
+    "outline": {"style": "dotted", "colour": "#C9A84C", "width_pt": 1.5, "dash_pt": [2, 4]},
+    "magnifier": {"shape": "circle", "position": "top", "diameter_pt": 120, "zoom": 2.5,
+                  "follows": "the pencil point", "shows": "camera + guide + her strokes"},
+    "final": {"compare": "before / after", "score": "accuracy label, e.g. '92% Accurate'",
+              "actions": ["retry", "save"]},
+}
+
+ATTEMPT_STEPS = ("shape", "fill")
+
+
+def _session_guide(user, s):
+    """The guide for this session at its current placement (cached on the session)."""
+    key = json.dumps(s.get("placement") or {}, sort_keys=True)
+    cache = s.get("placement_guide_cache")
+    if cache and cache.get("key") == key:
+        return cache["guide"]
+    g = guide_strokes(user, s["id"])
+    small = {"brows": {side: {"outline": b["outline"], "mm_per_ew": b["mm_per_ew"]}
+                       for side, b in g["brows"].items()}}
+    s["placement_guide_cache"] = {"key": key, "guide": small}
+    return small
+
+
+def _points(raw, space, outline):
+    from app.services import trace_score as TS
+    strokes = []
+    for st in raw:
+        if not isinstance(st, list) or not st:
+            continue
+        if space == "photo":
+            pts = [[float(q["x"]), float(q["y"])] if isinstance(q, dict) else [float(q[0]), float(q[1])] for q in st]
+            strokes.append(TS.photo_to_ew(pts, outline).round(4).tolist())
+        else:
+            strokes.append([[float(q["s_ew"]), float(q["n_ew"])] if isinstance(q, dict) else
+                            [float(q[0]), float(q[1])] for q in st])
+    return strokes
+
+
+def submit_attempt(user, sid, brow, step, strokes, space="ew", mode="append") -> dict:
+    """POST /v1/tracing/sessions/{id}/attempts: her strokes for one brow and
+    step. append = new strokes (send each stroke at pen-up); replace = the
+    whole current drawing for that brow and step (after Undo / Erase)."""
+    from app.services import trace_score as TS
+    s = _get(user, sid)
+    if s["status"] != "active":
+        raise ApiError("SESSION_CLOSED", "This tracing session has ended.", 409)
+    if brow not in ("left", "right") or step not in ATTEMPT_STEPS or space not in ("ew", "photo"):
+        raise ApiError("VALIDATION_ERROR", "brow is left or right, step is shape or fill, space is ew or photo.", 422)
+    g = _session_guide(user, s)["brows"][brow]
+    try:
+        new = _points(strokes, space, g["outline"])
+    except (TypeError, ValueError, KeyError, IndexError):
+        raise ApiError("VALIDATION_ERROR", "Each stroke is a list of points: {s_ew, n_ew} (space ew) or "
+                                           "{x, y} (space photo).", 422)
+    att = s.setdefault("attempts", {}).setdefault(brow, {}).setdefault(step, {"strokes": []})
+    att["strokes"] = (att["strokes"] if mode == "append" else []) + new
+    tol = config.TRACING_TOLERANCE
+    mm = g["mm_per_ew"]
+    this = TS.score(step, new, g["outline"], mm, tol)          # per point, for re-colouring these strokes
+    total = TS.score(step, att["strokes"], g["outline"], mm, tol)
+    summary = {k: total[k] for k in ("precision", "coverage", "accuracy", "label", "points")}
+    if step == "shape":
+        summary["traced_segments"] = TS.segment_coverage(att["strokes"], g["outline"], mm, tol)
+    att["score"] = summary
+    att["updated_at"] = time.time()
+    s["attempts_rev"] = s.get("attempts_rev", 0) + 1
+    _save(s)
+    return {"brow": brow, "step": step, "strokes": this["strokes"], "score": summary,
+            "brow_status": f"{brow.title()} Brow Active", "feedback": feedback()}
+
+
+def reset_attempts(user, sid, brow=None, step=None) -> dict:
+    """RESET (one brow / step) and RETRY (everything)."""
+    s = _get(user, sid)
+    if s["status"] != "active":
+        raise ApiError("SESSION_CLOSED", "This tracing session has ended.", 409)
+    att = s.get("attempts") or {}
+    for b in ([brow] if brow else list(att)):
+        if b in att:
+            if step:
+                att[b].pop(step, None)
+            else:
+                att.pop(b, None)
+    s["attempts"] = att
+    s["attempts_rev"] = s.get("attempts_rev", 0) + 1
+    _save(s)
+    return {"session": _public(s)}
+
+
+def _accuracy(s):
+    per = {}
+    for b in ("left", "right"):
+        a = (s.get("attempts") or {}).get(b) or {}
+        sh = (a.get("shape") or {}).get("score")
+        fi = (a.get("fill") or {}).get("score")
+        if not sh and not fi:
+            continue
+        parts = [(0.6, sh["accuracy"]) if sh else None, (0.4, fi["accuracy"]) if fi else None]
+        parts = [p for p in parts if p]
+        acc = int(round(sum(w * v for w, v in parts) / sum(w for w, _ in parts)))
+        per[b] = {"accuracy": acc, "label": f"{acc}% Accurate", "shape": sh, "fill": fi}
+    if not per:
+        return None
+    acc = int(round(sum(v["accuracy"] for v in per.values()) / len(per)))
+    return {"accuracy": acc, "label": f"{acc}% Accurate", "brows": per,
+            "how": "per brow: 60% SHAPE + 40% FILL; each = 2PC/(P+C) of precision (on the line) and "
+                   "coverage (how much of the guide / brow she traced); overall = mean of the brows"}
+
+
+def _traced_image(user, s, scan):
+    """Her strokes drawn on her scan photo, coloured on / in between / off."""
+    import hashlib
+
+    import cv2
+    import numpy as np
+
+    from app.services import trace_score as TS
+    from app.services.scan_service import scan_dir
+    g = _session_guide(user, s)
+    key = hashlib.sha1(json.dumps({b: {st: len(a.get("strokes", [])) for st, a in v.items()}
+                                   for b, v in (s.get("attempts") or {}).items()}, sort_keys=True).encode()
+                       + json.dumps(s.get("placement") or {}, sort_keys=True).encode()
+                       + str(s.get("attempts_rev", 0)).encode()).hexdigest()[:10]
+    d = scan_dir(scan["id"]) / "renders"
+    d.mkdir(exist_ok=True)
+    out = d / f"traced_{s['id']}_{key}.jpg"
+    if not out.exists():
+        img = cv2.imread(str(scan_dir(scan["id"]) / "photo.jpg"))
+        h, w = img.shape[:2]
+        tol = config.TRACING_TOLERANCE
+        col = {"on_line": (113, 191, 47), "in_between": (28, 42, 66), "off_line": (77, 72, 229)}
+        for side, b in g["brows"].items():
+            ring = b["outline"]
+            src = np.array([[q["s_ew"], q["n_ew"]] for q in ring])
+            dst = np.array([[q["x"] * w, q["y"] * h] for q in ring])
+            M, *_ = np.linalg.lstsq(np.hstack([src, np.ones((len(src), 1))]), dst, rcond=None)
+            guide = np.round(dst).astype(np.int32)
+            for i in range(0, len(guide), 2):
+                cv2.circle(img, tuple(int(v) for v in guide[i]), 1, (76, 168, 201), -1, cv2.LINE_AA)
+            for step, a in ((s.get("attempts") or {}).get(side) or {}).items():
+                res = TS.score(step, a.get("strokes", []), ring, b["mm_per_ew"], tol)
+                for st, r in zip(a.get("strokes", []), res["strokes"]):
+                    rs = TS._resample(st, 0.25 / b["mm_per_ew"])[:len(r["status"])]
+                    if len(rs) < 2:
+                        continue
+                    px = np.hstack([rs, np.ones((len(rs), 1))]) @ M
+                    for k in range(1, len(px)):
+                        stt = r["status"][k]
+                        wd = 2 if stt != "off_line" else 3
+                        cv2.line(img, tuple(np.round(px[k - 1]).astype(int)), tuple(np.round(px[k]).astype(int)),
+                                 col[stt], wd, cv2.LINE_AA)
+        cv2.imwrite(str(out), img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    return config.media_url(f"scans/{scan['id']}/renders/{out.name}")
+
+
+def result(user, sid) -> dict:
+    """GET /v1/tracing/sessions/{id}/result: the final screen. Before / After,
+    her tracing, and the accuracy score. Retry = DELETE /attempts; Save = /save."""
+    from app.services import render_service as RS
+    s = _get(user, sid)
+    scan = db.get("scans", s["scan_id"]) if s.get("scan_id") else None
+    if not scan or scan.get("user_id") != user.id:
+        raise ApiError("SCAN_REQUIRED", "Scan your face first.", 409)
+    r = s["recipe"]
+    before = RS.before_images(scan)
+    after = RS.render(user, scan, r["style"], r["colour"], r["intensity"], r["mode"], ["face", "eyes"],
+                      finish=r.get("finish") or "full")
+    acc = _accuracy(s)
+    return {"session_id": s["id"], "status": s["status"],
+            "accuracy": acc, "label": acc["label"] if acc else None,
+            "before": {"face": before.get("face"), "eyes": before.get("eyes")},
+            "after": after["images"],
+            "traced": _traced_image(user, s, scan) if acc else None,
+            "actions": {"retry": f"DELETE /v1/tracing/sessions/{s['id']}/attempts (then back to 1 SHAPE)",
+                        "save": f"POST /v1/tracing/sessions/{s['id']}/save"},
+            "copy": {"title": "There it is.", "compare": ["BEFORE", "AFTER"], "retry": "RETRY", "save": "SAVE"}}
 
 
 def update(user, sid, stage=None, event=None, mode=None) -> dict:
@@ -394,13 +629,26 @@ def complete(user, sid) -> dict:
     if s["last_stage"] != last:
         raise ApiError("VALIDATION_ERROR", f"Finish both brows first (stage {last}).", 409)
     s["status"], s["ended_at"] = "completed", s["ended_at"] or time.time()
+    s["accuracy"] = _accuracy(s)
     _save(s)
+    acc = s["accuracy"]
     if s["look_id"] and db.get("looks", s["look_id"]):
+        _attach_accuracy(s)
         look = LS.decorate(db.get("looks", s["look_id"]))
-        return {"session": _public(s), "screen": "77", "state": 2, "look": look,
+        return {"session": _public(s), "screen": "77", "state": 2, "look": look, "accuracy": acc,
+                "result": f"GET /v1/tracing/sessions/{s['id']}/result",
                 "actions": {"view_in_my_looks": "50", "looks_good": "20"}}
-    return {"session": _public(s), "screen": "77", "state": 1,
-            "actions": {"save_look": "77 state 2", "looks_good": "20"}}
+    return {"session": _public(s), "screen": "77", "state": 1, "accuracy": acc,
+            "result": f"GET /v1/tracing/sessions/{s['id']}/result",
+            "actions": {"save_look": "77 state 2", "looks_good": "20", "retry": "DELETE .../attempts"}}
+
+
+def _attach_accuracy(s):
+    look = db.get("looks", s["look_id"]) if s.get("look_id") else None
+    if look and s.get("accuracy"):
+        look["tracing"] = {"session_id": s["id"], "accuracy": s["accuracy"]["accuracy"],
+                           "label": s["accuracy"]["label"]}
+        db.put("looks", look["id"], look["user_id"], look)
 
 
 def save_traced_look(user, sid, name=None) -> dict:
@@ -416,6 +664,8 @@ def save_traced_look(user, sid, name=None) -> dict:
     doc, _ = LS.create_look(user, scan, r["style"], r["colour"], r["intensity"], r["mode"], r["finish"], name)
     s["look_id"] = doc["id"]
     _save(s)
+    _attach_accuracy(s)
+    doc = db.get("looks", doc["id"])
     return {"session": _public(s), "screen": "77", "state": 2, "look": LS.decorate(doc),
             "actions": {"view_in_my_looks": "50", "looks_good": "20"}}
 

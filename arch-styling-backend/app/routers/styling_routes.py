@@ -15,6 +15,7 @@ from app.core.auth import User, can, current_user, require
 from app.core.devtools import IS_DEV
 from app.core.errors import ApiError
 from app.routers.profile_routes import _date, has_face_scan_consent
+from app.services import library_service as LIB
 from app.services import looks_service as LS
 from app.services import render_service as RS
 from app.services.profile_service import (effective_mode, get_profile, remember_finish, remember_mode,
@@ -119,19 +120,53 @@ def _style_card(sid, rec=None):
     return card
 
 
-@router.get("/v1/styles", tags=["Catalogue 29"], summary="29 STYLE grid: eight styles, with her recommended dots")
+@router.get("/v1/styles", tags=["Catalogue 29"], summary="29 STYLE grid: eight styles, with her recommended dots "
+                                                     "and the tile + preview images for her skin tone")
 def styles(scan_id: Optional[str] = Query(None, description="Adds 'Recommended for you' from this scan"),
+           tone: Optional[str] = Query(None, description="Skin tone for the tiles and preview. Empty = her "
+                                                         "brow profile tone, else Medium (the bundled set)"),
+           finish: Optional[str] = Query(None, description="full / ombre for the preview. Empty = her last finish"),
+           intensity: str = Query("defined", description="Preview intensity"),
+           colour: Optional[str] = Query(None, description="Brow colour for the preview. Empty = Dark Brown, "
+                                                           "the colour the library is drawn in"),
            user: User = Depends(current_user)):
     rec = None
     if scan_id:
         require(user, "scan", gate="13")
         rec = get_scan(user, scan_id)["recommendation"]
     M = load_measurements()
-    remembered = None if user.is_guest else get_profile(user.id).get("finish")
+    p = None if user.is_guest else get_profile(user.id)
+    remembered = p.get("finish") if p else None
+    if tone:
+        if tone not in C.SKIN_TONE_BY_ID:
+            raise ApiError("VALIDATION_ERROR", f"Unknown tone '{tone}'.", 422)
+        tone_from = "request"
+    elif p and p.get("skin_tone"):
+        tone, tone_from = p["skin_tone"], "brow_profile"
+    else:
+        tone, tone_from = "medium", "default_medium"
+    if intensity not in C.INTENSITY_ORDER:
+        raise ApiError("VALIDATION_ERROR", f"Unknown intensity '{intensity}'.", 422)
+    fin = finish or remembered or C.BASE_FINISH
+    if fin not in C.FINISHES:
+        raise ApiError("VALIDATION_ERROR", "Use full or ombre.", 422)
+    lib = LIB.styles_for_tone(tone, fin, intensity, colour)
+    cards = []
+    for sid in C.STYLE_ORDER:
+        card = _style_card(sid, rec)
+        card["supports_ombre"] = C.SUPPORTS_OMBRE[sid]
+        card["tile"] = lib[sid]["tile"]
+        card["preview"] = lib[sid]["preview"]
+        cards.append(card)
     return {"measurement_version": M.version, "legend": "Recommended for you",
             # 29: the Full / Ombre control returns with her last finish (null = never chosen; show FULL).
             "remembered_finish": remembered, "base_finish": C.BASE_FINISH,
-            "styles": [_style_card(s, rec) for s in C.STYLE_ORDER]}
+            "tone": tone, "tone_from": tone_from, "finish": fin, "intensity": intensity,
+            "colour": colour or LIB.LIBRARY_COLOUR,
+            "images": "tile.url: the whole brow plus a sliver of lid and lash line, in her skin tone. "
+                      "preview.url: the large preview, same tone, chosen finish, intensity and brow colour. "
+                      "Change tone -> call again with tone=.",
+            "styles": cards}
 
 
 @router.get("/v1/styles/{style_id}", tags=["Catalogue 29"], summary="One style with its 3 editorial titles")

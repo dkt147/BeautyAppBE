@@ -104,6 +104,41 @@ def session_placement(session_id: str, body: PlacementIn, user: User = Depends(c
     return T.set_placement(user, session_id, body.brow, body.start_ew, body.length, body.thickness, body.reset)
 
 
+class AttemptIn(BaseModel):
+    brow: Literal["left", "right"] = Field(..., description="Her brow being traced (anatomical)")
+    step: Literal["shape", "fill"] = Field(..., description="1 SHAPE (trace the outline) or 2 FILL (fill inside)")
+    space: Literal["ew", "photo"] = Field("ew", description="ew: points as {s_ew, n_ew} in that brow's eye-line "
+                                                            "frame (live camera). photo: points as {x, y}, "
+                                                            "fractions of /strokes photo.url (photo mode)")
+    mode: Literal["append", "replace"] = Field("append", description="append: new strokes (send at pen-up). "
+                                                                      "replace: her whole drawing for this brow "
+                                                                      "and step (after UNDO / ERASE)")
+    strokes: list = Field(..., max_length=400, description="List of strokes; each stroke a list of points")
+
+
+@router.post("/v1/tracing/sessions/{session_id}/attempts", tags=[TAG],
+             summary="Copybook tracing: her strokes -> each point on the line / in between / off the line, "
+                     "and the brow's accuracy")
+def post_attempt(session_id: str, body: AttemptIn, user: User = Depends(current_user)):
+    _member(user)
+    return T.submit_attempt(user, session_id, body.brow, body.step, body.strokes, body.space, body.mode)
+
+
+@router.delete("/v1/tracing/sessions/{session_id}/attempts", tags=[TAG],
+               summary="RESET (one brow / step) or RETRY (no query: everything)")
+def delete_attempts(session_id: str, brow: Optional[Literal["left", "right"]] = None,
+                    step: Optional[Literal["shape", "fill"]] = None, user: User = Depends(current_user)):
+    _member(user)
+    return T.reset_attempts(user, session_id, brow, step)
+
+
+@router.get("/v1/tracing/sessions/{session_id}/result", tags=[TAG],
+            summary="Final screen: BEFORE / AFTER, her tracing, and the accuracy score ('92% Accurate')")
+def session_result(session_id: str, user: User = Depends(current_user)):
+    _member(user)
+    return T.result(user, session_id)
+
+
 @router.post("/v1/tracing/sessions/{session_id}/complete", tags=[TAG],
              summary="FINISH -> 77 (state 2 if the look was saved on 37, else state 1)")
 def complete_session(session_id: str, user: User = Depends(current_user)):

@@ -1,7 +1,7 @@
 # ARCH Backend · Frontend Handover
 
 **For:** the frontend (mobile) team.
-**Handover version:** v11, 2 December 2026 (demo fixes: rendering, Compare, tracing placement; section 13). v10.1, 30 November 2026: client review 1 fixes (section 12). **Smart Mirror tracing:** `/strokes` now returns everything the full-screen live tracing needs (section 7.1, "Smart Mirror fields"). The UI build guide for 36a and 73 to 77 is in **`FRONTEND.md`**. v9 (24 November): every backend call for screens 12 to 94 was verified end to end on a real face photo (section 11). It includes the Live Brow Experience Specification, Draft 3.2.
+**Handover version:** v12, 10 December 2026 (tracing coach with accuracy score, line stabilisation, client brow library with tone tiles, photographed-hair try-on; section 14, app guide in **`FRONTEND_TRACING_STYLING.md`**). v11, 2 December 2026 (demo fixes: rendering, Compare, tracing placement; section 13). v10.1, 30 November 2026: client review 1 fixes (section 12). **Smart Mirror tracing:** `/strokes` now returns everything the full-screen live tracing needs (section 7.1, "Smart Mirror fields"). The UI build guide for 36a and 73 to 77 is in **`FRONTEND.md`**. v9 (24 November): every backend call for screens 12 to 94 was verified end to end on a real face photo (section 11). It includes the Live Brow Experience Specification, Draft 3.2.
 **Deployed?** Partly. Production (8010) runs the Round 6 code: `/strokes`, the item 16 and 24 fixes, and both iOS app ids. Staging (8011) still runs code from before 19 November, so `/strokes` answers 404 there. The 23 November changes in section 10 are on neither port yet. Section 10.3 lists the deploy steps; **read 11.3 before the client's TestFlight test.**
 **Sources:** ARCH Visual Screen Map (30 October 2026), `docs/SCREEN_API_MAP.md`, `API-STATUS.md` and the client's Draft 3.2 change list.
 
@@ -743,3 +743,77 @@ Tests: `tests/test_smart_mirror.py` (placement: one brow changes and the other d
 
 **What the server can't do:** the live camera, finding the pencil tip, green / red feedback and drawing on 73 to 77 all run on the phone (`FRONTEND.md` D1, sections 4 to 7). The backend only supplies the guide geometry and the settings.
 
+
+---
+
+## 14. Tracing coach and realistic styling (10 December 2026)
+
+After the 9 December demo, the client wasn't satisfied with either part:
+- **Tracing:** "the line moves again and again", and the new spec "AR-Guided Brow Tracing: Interactive Brow Shaping Coach" asks for coaching and a score.
+- **Styling:** "looks unrealistic". She also asked for tone-based tiles on 29.
+
+The app-side guide is **`FRONTEND_TRACING_STYLING.md`**.
+
+### 14.1 Client brow library: imported and served
+
+| Item | Detail |
+|---|---|
+| Images | 252 photographed brows (6 tones × 8 styles × 3 intensities, Full and Ombre; Ombre has no Straight or Micro), at 1254 and 512 px WebP |
+| Import | `tools/import_library.py "<handoff>/05-assets/brow-styles"`. It copies the images to `ARCH_LIBRARY_DIR` (default `data/library`, git-ignored), writes `app/catalogue/data/library_manifest.csv` (`source=client`), and clears the derived caches. |
+| Serving | `GET /library/{v1/…webp}` returns the originals. If `ARCH_LIBRARY_CDN_BASE` is set, URLs point to the CDN. The route only serves `v*/…webp` paths inside the library folder (no `..`). |
+| Tiles (29) | `GET /library/tiles/{v}/{finish}/{tone}/{style}.webp`: the whole brow plus a sliver of lid and lash line, 1.6 : 1, matching the client's mockup. The crop is found from each image's own brow and lash line (`app/rendering/library_brow.py`). Ombre uses its Full twin's shape. |
+| Preview (29) | `GET /library/preview/{v}/{finish}/{tone}/{style}_{intensity}.webp?colour=`. Dark Brown is the original image. Other colours are recoloured on the server, keeping each strand's light; the shade is capped against the skin so light colours don't glow. |
+| `GET /v1/styles` | New query parameters: `tone`, `finish`, `intensity`, `colour`. Each card gains `supports_ombre`, `tile` and `preview`. The top level gains `tone`, `tone_from` (`request`, `brow_profile` or `default_medium`), `finish`, `intensity` and `colour`. |
+
+### 14.2 Try-on renders use the photographed hair
+
+- `POST /v1/tryon/render` now warps the library brow for her skin tone, style, intensity and finish onto her placed brow, along and across the brow. That replaces the procedural strokes.
+- Hair texture breathes (no flat fill). The fill under the hair is light. The Ombre fade is kept.
+- Her skin tone is read from the scan.
+- **Switch:** `ARCH_RENDER_HAIR=photo` (default); `procedural` brings back the old strokes. The old strokes are also used automatically if the library is missing.
+- The render cache key is now `r5-photo`, so all old pictures are drawn again. A render takes about 0.7–1.0 s.
+- Checked by eye on the test face photo:
+  - Understated is clearly lighter than Deliberate;
+  - the Ombre head is softer than Full;
+  - light colours stay warm.
+- **Not checked** on a deep-skin face photo, because there isn't one. Please test with one before the client build.
+
+### 14.3 Tracing coach: scoring, result and stabilisation
+
+| Endpoint / field | What it does |
+|---|---|
+| `/strokes` adds `feedback` | On the line ≤ 1.5 mm, green. In between, her colour (holds). Off the line ≥ 2.5 mm, red at 1.8× width. Also in `GET /v1/config` → `tracing_feedback`. |
+| `/strokes` adds `stabilisation` | The fix for "the line moves": anchor on eye corners plus the nose bridge, never on brow landmarks; a One Euro filter on the frame; a dead zone with a 120 ms ease; lock at BEGIN; freeze on hand / pause / face lost; strokes stored in face space. The phone implements it. |
+| `/strokes` adds `photo`, `ui` | Photo mode (trace on her scan photo, which never moves). UI settings: Left first, "1 SHAPE / 2 FILL", "Left Brow Active", toolbar, dotted gold outline, magnifier, final screen. |
+| `POST /v1/tracing/sessions/{id}/attempts` | `{brow, step: shape\|fill, space: ew\|photo, mode: append\|replace, strokes}`. Returns per-point status for recolouring plus a running score. |
+| `DELETE …/attempts?brow=&step=` | Reset (one brow and step) or Retry (no query: everything) |
+| `GET …/result` | Before / After (`face`, `eyes`), `traced` (her lines on her photo), `label` "NN% Accurate", Retry and Save actions |
+| `/complete`, `/save` | Store `accuracy` on the session and `look.tracing` (`accuracy`, `label`) on the look |
+
+**Score:** 2PC/(P+C) of precision (points on the line) and coverage (guide or brow traced). Points are resampled every 0.25 mm. Per brow: 60% SHAPE + 40% FILL. Overall: the mean of the brows. Code in `app/services/trace_score.py`.
+
+**Spec conflict, flagged for the client:** Draft 3.2 said she is "never shown a score". The 9 December spec asks for "92% Accurate". I followed the newer spec. If she wants the score hidden, the app simply doesn't show `label`.
+
+**Still on the phone:** the live camera, face tracking with the stabilisation above, finding the pencil tip, the per-frame colour, the magnifier and drawing. The server can't do those live. It gives the guide, the settings, scoring at pen-up and the result.
+
+### 14.4 Tests and deploy
+
+**Tests:**
+- New file `tests/test_coach_and_library.py` covers:
+  - tone switching, tile crop, Ombre rules, recolour and a path-traversal 404;
+  - every library image segments;
+  - photo hair in renders;
+  - pure scoring, photo mode and reset;
+  - result, complete and save keep the accuracy;
+  - 409 after close; validation; config.
+- `tests/test_block2.py` is updated for the client manifest.
+- Suite: **178 passed** with `ARCH_TEST_PHOTO`; 148 passed and 30 skipped without it.
+
+**Deploy (staging first, then production 8010):**
+1. Pull the code.
+2. Run `tools/import_library.py` on the server with the client's `brow-styles` folder, or copy `data/library/` across. Set `ARCH_LIBRARY_DIR` if the library lives elsewhere, and `ARCH_LIBRARY_CDN_BASE` if it goes on a CDN.
+3. Restart. Renders redraw automatically (`r5`).
+4. Smoke test:
+   - `GET /v1/styles?tone=deep` (tile URLs end in `.webp` and open);
+   - one `POST /v1/tryon/render`;
+   - one `/strokes`, `/attempts` and `/result` on a test account.

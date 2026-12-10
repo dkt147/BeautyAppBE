@@ -27,6 +27,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from app import config
 from app.catalogue.measurements import StyleSpec
 from app.catalogue.recommend_copy import FACE_OVAL
 from app.rendering.geometry import style_profile
@@ -89,16 +90,103 @@ def hex_to_bgr(h):
     return (int(h[4:6], 16), int(h[2:4], 16), int(h[0:2], 16))
 
 
+def _skin_tone_of(image, lm):
+    """The library skin tone nearest her forehead / cheek skin."""
+    from app.catalogue import content as C
+    pts = np.asarray(lm, np.float64)[:, :2]
+    h, w = image.shape[:2]
+    vals = []
+    for i in (9, 151, 108, 337, 50, 280):            # forehead centre, brows' above, cheeks
+        if i < len(pts):
+            x, y = int(np.clip(pts[i, 0], 0, w - 1)), int(np.clip(pts[i, 1], 0, h - 1))
+            r = max(2, int(0.01 * w))
+            vals.append(np.median(image[max(0, y - r):y + r, max(0, x - r):x + r].reshape(-1, 3), axis=0))
+    skin = np.median(np.array(vals), axis=0)
+    sl = float(_luma(skin.astype(np.float32)[None])[0])
+    best = min(C.SKIN_TONES, key=lambda t: abs(float(_luma(np.array(hex_to_bgr(t["hex"]), np.float32)[None])[0]) - sl))
+    return best["id"]
+
+
+def library_hair(image, lm, style, intensity, finish):
+    """The library texture for this look in the skin tone nearest hers, or None."""
+    from app.catalogue import content as C
+    from app.rendering import library_brow as LB
+    try:
+        f = finish if finish == "full" or C.SUPPORTS_OMBRE.get(style) else "full"
+        p = LB.library_path(f, _skin_tone_of(image, lm), style, intensity)
+        return LB.texture(str(p)) if p else None
+    except Exception:                                 # never fail a render over the texture
+        return None
+
+
+def warp_library_hair(t, frame, geo, off, rh, rw):
+    """Map the library brow onto her placed brow.
+
+    Library image: head at x_head, tail at x_tail, top / bottom edge per column.
+    Her brow: geo s (head -> tail along the eye line), top / bottom in the
+    eye-line frame. Each pixel of hers gets (u along the brow, v across it)
+    and reads the library at the same (u, v). Head stays head and up stays up,
+    so the hair's growth direction is right on both sides (mirrored on her
+    right brow, as a real face is)."""
+    ys, xs = np.mgrid[0:rh, 0:rw]
+    pix = np.stack([xs + off[0], ys + off[1]], axis=-1).astype(np.float64)
+    loc = frame.to_local(pix)
+    s_arr, top, bot = geo["s"], geo["top"], geo["bottom"]
+    s0, s1 = float(s_arr[0]), float(s_arr[-1])
+    u = (loc[..., 0] - s0) / max(s1 - s0, 1e-6)
+    t_top = np.interp(loc[..., 0], s_arr, top)
+    t_bot = np.interp(loc[..., 0], s_arr, bot)
+    v = (loc[..., 1] - t_bot) / np.maximum(t_top - t_bot, 1e-3)
+
+    # pre-shrink the library to her brow's scale (no aliasing in the remap)
+    W = t["size"]
+    lib_len = float(t["x_tail"] - t["x_head"])
+    scale = float(np.clip((s1 - s0) / max(lib_len, 1.0), 0.08, 1.0))
+    size = max(16, int(round(W * scale)))
+    alpha = cv2.resize(t["alpha"], (size, size), interpolation=cv2.INTER_AREA)
+    tone = cv2.resize(t["tone"], (size, size), interpolation=cv2.INTER_AREA)
+    lt, lb = np.asarray(t["top"], np.float64), np.asarray(t["bottom"], np.float64)
+    n_lib = len(lt)
+    xl = t["x_head"] + u * lib_len                                     # library column
+    ci = np.clip(np.round(xl - t["x_head"]).astype(int), 0, n_lib - 1)
+    yl = lb[ci] - v * (lb[ci] - lt[ci])                                # library row
+    mx = (xl * scale).astype(np.float32)
+    my = (yl * scale).astype(np.float32)
+    a = cv2.remap(alpha, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    tn = cv2.remap(tone, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.5)
+    # only around her brow: nothing past the head or tail
+    a = a * _smoothstep((u + 0.06) / 0.06) * _smoothstep((1.06 - u) / 0.06)
+    # Real brows are not solid: a little skin shows between hairs, and the
+    # strands differ in light. Stretch the hair's own light / dark so strands
+    # read at phone size, and let the body breathe.
+    body = a > 0.45
+    if body.sum() > 30:
+        lo, hi = np.percentile(tn[body], [8, 92])
+        tn = np.where(a > 0.02, (tn - lo) / max(hi - lo, 1e-3), tn)
+    a = a * (0.80 + 0.14 * np.clip(1.0 - tn, 0, 1))
+    return a.astype(np.float32), np.clip(tn, 0, 1).astype(np.float32)
+
+
 class BrowRenderer:
     _lm_cache = None
+    photo_tex = None
+    hair_source = "procedural"
 
     def render(self, image, lm, style: StyleSpec, peak_pct, plateau, colour_hex,
-               intensity="defined", mode="reshape", seed=1234, naturals=None, finish="full"):
-        """image: BGR uint8. lm: (478, >=2) landmarks in pixels."""
+               intensity="defined", mode="reshape", seed=1234, naturals=None, finish="full", hair=None):
+        """image: BGR uint8. lm: (478, >=2) landmarks in pixels.
+        hair: "photo" (the client's photographed library hair, warped onto
+        her placed brow) or "procedural"; default config.RENDER_HAIR."""
         out = image.astype(np.float32)
         self._lm_cache = np.asarray(lm, np.float64)[:, :2]
         level = INTENSITY_LEVEL[intensity]
         tex = TEXTURES.get(style.id, Texture())
+        self.photo_tex = None
+        self.hair_source = "procedural"
+        if (hair or config.RENDER_HAIR) == "photo":
+            self.photo_tex = library_hair(image, lm, style.id, intensity, finish)
+            if self.photo_tex is not None:
+                self.hair_source = "photo"
         colour = np.array(hex_to_bgr(colour_hex), np.float32)
         prof = style_profile(style, peak_pct, plateau)
         geos = {}
@@ -254,14 +342,24 @@ class BrowRenderer:
             hair_frac *= 0.55
 
         fill_a = self._fill_alpha(frame, geo, off, rh, rw, rng, tex) * tex.fill * fill_scale
-        hair_a, hair_tone = self._hairs(frame, geo, off, rh, rw, rng, tex, hair_frac,
-                                        existing if mode == "refine" else None)
+        if self.photo_tex is not None:
+            # The client's photographed brow (same style, intensity, finish),
+            # warped head-to-tail onto her placed brow: real hair, real
+            # density, real Ombre fade (client, Dec 2026: "unrealistic").
+            hair_a, hair_tone = warp_library_hair(self.photo_tex, frame, geo, off, rh, rw)
+            fill_a = fill_a * 0.30            # a light powder base only, under real hair
+            hair_op = 1.0 if mode == "reshape" else (0.70 + 0.25 * k)
+        else:
+            hair_a, hair_tone = self._hairs(frame, geo, off, rh, rw, rng, tex, hair_frac,
+                                            existing if mode == "refine" else None)
         hair_a *= hair_op
         reach = self._poly_mask(poly_new - off, rh, rw, blur=0.10 * T0, dilate=0.10 * T0 / tex.crisp)
         hair_a *= reach
         if ramp is not None:
             fill_a = fill_a * ramp
-            hair_a = hair_a * ramp
+            # The library's own Ombre fade is subtle at phone size; the client
+            # must see it (demo feedback), so the ramp also lightens the photo hair.
+            hair_a = hair_a * (ramp if self.photo_tex is None else ramp ** 0.8)
 
         match = max(0.0, photo_blur - 0.5) * 0.65
         if match > 0.15:
@@ -274,7 +372,8 @@ class BrowRenderer:
             tint_existing = existing * self._poly_mask(poly_new - off, rh, rw, blur=0.1 * T0) * (0.10 + 0.55 * k)
             if ramp is not None:
                 tint_existing = tint_existing * ramp
-        roi = self._composite(roi, fill_a, hair_a, hair_tone, T0, colour, level, tint_existing)
+        roi = self._composite(roi, fill_a, hair_a, hair_tone, T0, colour, level, tint_existing,
+                              warmth=0.55 if self.photo_tex is not None else 0.30)
         img[y0:y1, x0:x1] = roi
         return img
 
@@ -491,7 +590,7 @@ class BrowRenderer:
             tone_acc += small[..., 1]; a_acc += a; keep *= 1.0 - a
         return (1.0 - keep) * 0.95, tone_acc / np.maximum(a_acc, 1e-4)
 
-    def _composite(self, roi, fill_a, hair_a, hair_tone, T0, colour, level, tint_existing):
+    def _composite(self, roi, fill_a, hair_a, hair_tone, T0, colour, level, tint_existing, warmth=0.30):
         f = roi.astype(np.float32)
         L = _luma(f)
         flat = f.reshape(-1, 3)
@@ -506,13 +605,20 @@ class BrowRenderer:
         col = colour.copy()
         skin_l = skin_ref_l
         col_l = float(_luma(col[None])[0])
-        if col_l > 0.92 * skin_l:
-            col = col * (0.92 * skin_l / max(col_l, 1.0))
+        cap = 0.92 if warmth <= 0.30 else 0.74      # photo hair: real light brows sit darker than skin
+        if col_l > cap * skin_l:
+            col = col * (cap * skin_l / max(col_l, 1.0))
 
         # Translucency: hair and powder pick up a little of the skin's own
         # warmth, which is what keeps light shades from reading olive.
         chroma = np.clip(skin_ref / (skin_l + 1e-3), 0.6, 1.6)
-        col = np.clip(col * chroma ** 0.30, 0, 255)
+        col = np.clip(col * chroma ** warmth, 0, 255)
+        if warmth > 0.30:
+            # Light shades read olive next to pink or warm skin once darkened:
+            # keep their red over green (B, G, R), as real light-brown hair does.
+            lightness = float(np.clip((col_l / skin_l - 0.40) / 0.45, 0, 1))
+            col = col * np.array([1.0 - 0.10 * lightness, 1.0 - 0.05 * lightness, 1.0 + 0.06 * lightness],
+                                 np.float32)
 
         out = f
         if tint_existing is not None:

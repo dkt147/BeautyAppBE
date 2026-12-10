@@ -32,9 +32,15 @@ def manifest():
 
 
 def url_for(path):
+    """CDN when configured; otherwise this server serves the client's files
+    at /library/<path> (tools/import_library.py puts them in LIBRARY_DIR)."""
     if not path:
         return None
-    return f"{config.LIBRARY_CDN_BASE}/{path}" if config.LIBRARY_CDN_BASE else None
+    if config.LIBRARY_CDN_BASE:
+        return f"{config.LIBRARY_CDN_BASE}/{path}"
+    if (config.LIBRARY_DIR / path).exists():
+        return f"{config._WEB_BASE}/library/{path}"
+    return None
 
 
 def image(finish, tone, style, intensity):
@@ -114,3 +120,111 @@ def catalogue():
         "finishes": [C.FINISHES[f] for f in C.FINISH_ORDER], "base_finish": C.BASE_FINISH,
         "modes": C.MODES, "starting_mode": C.STARTING_MODE,
     }
+
+
+# ------------------------------------------------- 29 tiles and preview by tone
+# Client, 9 Dec 2026: "When someone selects their skin tone, the style tiles
+# and the preview below should switch to the images for that skin tone. Each
+# tile should show the whole brow plus a sliver of the lid and lash line."
+
+LIBRARY_COLOUR = "dark_brown"      # the brow colour the library photographs are drawn in
+TILE_INTENSITY = "defined"         # the grid shows Defined, as the bundled fallback (spec 4.6)
+
+
+def _finish_for(style, finish):
+    return finish if finish == "full" or C.SUPPORTS_OMBRE[style] else "full"
+
+
+def tile(tone, style, finish="full"):
+    """The screen-29 tile for one style in one skin tone: crop box (fractions
+    of the square image) and a ready-cropped image URL."""
+    from app.rendering import library_brow as LB
+    f = _finish_for(style, finish)
+    img = image(f, tone, style, TILE_INTENSITY)
+    if not img:
+        return None
+    box = None
+    if LB.library_path(f, tone, style, TILE_INTENSITY):
+        box = LB.tile_box(f, tone, style, TILE_INTENSITY)
+    v = img["version"]
+    return {"crop": box, "crop_note": "x0, y0, x1, y1 as fractions of the square image",
+            "url": f"{config._WEB_BASE}/library/tiles/{v}/{f}/{tone}/{style}.webp" if box else None,
+            "source_url_512": img["url_512"], "aspect": 1.6}
+
+
+def preview(tone, style, intensity, finish="full", colour=None):
+    """The large preview on 29: the library image for her tone, style,
+    intensity and finish, in the brow colour she picked."""
+    f = _finish_for(style, finish)
+    img = image(f, tone, style, intensity)
+    if not img:
+        return None
+    colour = colour or LIBRARY_COLOUR
+    if colour not in C.COLOUR_BY_ID:
+        raise ApiError("VALIDATION_ERROR", f"Unknown colour '{colour}'.", 422)
+    if colour == LIBRARY_COLOUR:
+        url = img["url_1254"]
+    else:
+        url = (f"{config._WEB_BASE}/library/preview/{img['version']}/{f}/{tone}/{style}_{intensity}.webp"
+               f"?colour={colour}")
+    return {"finish": f, "tone": tone, "style": style, "intensity": intensity, "colour": colour,
+            "url": url, "url_512": img["url_512"] if colour == LIBRARY_COLOUR else url,
+            "recoloured": colour != LIBRARY_COLOUR}
+
+
+def styles_for_tone(tone, finish="full", intensity="defined", colour=None):
+    return {s: {"supports_ombre": C.SUPPORTS_OMBRE[s], "tile": tile(tone, s, finish),
+                "preview": preview(tone, s, intensity, finish, colour)} for s in C.STYLE_ORDER}
+
+
+def _cached(kind, key, build):
+    path = config.LIBRARY_DIR / kind / key
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = build()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+    return path
+
+
+def tile_file(version, finish, tone, style):
+    """Cropped tile, WebP, cached under LIBRARY_DIR/_tiles."""
+    import cv2
+    from app.rendering import library_brow as LB
+    if (finish, tone, style) != (_finish_for(style, finish), tone, style) or tone not in C.SKIN_TONE_BY_ID:
+        raise ApiError("NOT_FOUND", "No such tile.", 404)
+    src = LB.library_path(finish, tone, style, TILE_INTENSITY, 512)
+    big = LB.library_path(finish, tone, style, TILE_INTENSITY)
+    it = manifest()[0].get((finish, tone, style, TILE_INTENSITY))
+    if not src or not big or it["version"] != version:
+        raise ApiError("NOT_FOUND", "No such tile.", 404)
+
+    def build():
+        im = cv2.imread(str(src))
+        b = LB.tile_box(finish, tone, style, TILE_INTENSITY)
+        H, W = im.shape[:2]
+        crop = im[int(b[1] * H):int(round(b[3] * H)), int(b[0] * W):int(round(b[2] * W))]
+        return cv2.imencode(".webp", crop, [cv2.IMWRITE_WEBP_QUALITY, 86])[1].tobytes()
+    return _cached("_tiles", f"{version}/{finish}/{tone}/{style}_{LB.TEX_VERSION}.webp", build)
+
+
+def preview_file(version, finish, tone, style, intensity, colour):
+    """Library preview recoloured to a brow colour, WebP, cached under _previews."""
+    import cv2
+    from app.rendering import library_brow as LB
+    from app.rendering.brow_renderer import hex_to_bgr
+    if colour not in C.COLOUR_BY_ID or tone not in C.SKIN_TONE_BY_ID:
+        raise ApiError("NOT_FOUND", "No such preview.", 404)
+    it = manifest()[0].get((finish, tone, style, intensity))
+    src = LB.library_path(finish, tone, style, intensity)
+    if not it or not src or it["version"] != version:
+        raise ApiError("NOT_FOUND", "No such preview.", 404)
+    if colour == LIBRARY_COLOUR:
+        return src
+
+    def build():
+        out = LB.recolour(src, hex_to_bgr(C.COLOUR_BY_ID[colour]["hex"]))
+        return cv2.imencode(".webp", out, [cv2.IMWRITE_WEBP_QUALITY, 84])[1].tobytes()
+    return _cached("_previews", f"{version}/{finish}/{tone}/{style}_{intensity}_{colour}_{LB.TEX_VERSION}.webp",
+                   build)

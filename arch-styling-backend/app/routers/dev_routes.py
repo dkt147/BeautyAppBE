@@ -43,6 +43,7 @@ def app_config():
                               "retention_sweep_enabled": config.RETENTION_SWEEP_ENABLED},
             "media_url_minutes": config.MEDIA_URL_MINUTES,
             "tracing_tolerance": config.TRACING_TOLERANCE,
+            "tracing_feedback": _tracing_feedback(),
             "error_routes": C.ERROR_ROUTES}
 
 
@@ -111,3 +112,8 @@ def scan_debug(scan_id: str, style: str = Query(None), user: User = Depends(curr
 @router.get("/live", include_in_schema=False, dependencies=[Depends(dev_only)])
 def live_page():
     return FileResponse(config.ROOT / "app" / "static" / "live_test.html")
+
+
+def _tracing_feedback():
+    from app.services.tracing_service import feedback
+    return feedback()

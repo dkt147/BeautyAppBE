@@ -1,3 +1,23 @@
+## NEW (10 Dec 2026): Tracing Coach & Realistic Styling
+
+After the 9 December demo: the stable guide line, 1 SHAPE → 2 FILL coaching, green / in between / red, the accuracy score with Before / After, tone-based tiles on 29, and photographed-hair try-on. **Read [FRONTEND_TRACING_STYLING.md](FRONTEND_TRACING_STYLING.md) first**; it wins wherever it differs from the sections below.
+
+---
+
+## URGENT: App Crash & UI Fixes
+
+From the client's latest screenshots (3 December 2026). Full steps and "done when" checks: [FRONTEND_UI_FIXES.md](FRONTEND_UI_FIXES.md). Work in this order: **U1 → U3 → U5 → U2 → U4**. No backend change is needed; every endpoint below exists.
+
+| # | Screen | What's broken | Fix (short) |
+|---|---|---|---|
+| **U1** P0 | **73 Ready to Trace** | The app closes on iOS and Android at BEGIN or on touch. The checks never tick ("Opening your camera…"). | Add `NSCameraUsageDescription` (iOS) and `CAMERA` (Android). **Ask for permission before opening the camera** (on 36a BEGIN or on entering 73); if refused → 49c, never a crash. Load Face / Hand Landmarker on a **background thread**, once per session. Light, Phone and Face are checked live, so the camera runs on 73; BEGIN is active only when those 3 pass **and** Product is ticked. Draw nothing until `/strokes` returns 200. Any camera or model error → 49c. |
+| **U2** P1 | **Home → Draw your tracing guide (45 → 46)** | 46 shows the stock model photo. | 45 BEGIN DRAWING opens the **live front camera** with Face Landmarker. When her face is framed, capture one frame and she draws on **her own face** with her fingertip. If the camera is unavailable or she's offline, use her scan photo (`GET /v1/scans/latest` → `before_images.face`). Never use a bundled image. |
+| **U3** P0 | **75 / 76 Trace Mode** | A still image; there's no live camera and she can't trace. | Live front camera full screen from 73 to 76 (§2–§7 below). Place the gold guide from `/strokes` **`s_ew` / `n_ew`** and the live eye corners (§4.1), never `x` / `y`. Pencil tip via Hand Landmarker (§5), green / red by `tracing_tolerance` (§6), SHAPE → FILL and controls from one state object (§7, D2, D3). |
+| **U4** P1 | **29 Style Selector** | The Full / Ombre control shows on some styles only. On Rounded the caption says OMBRE but there's no control. | Show it for **every style except Straight and Micro** (`/v1/catalogue` → `supports_ombre`), on top of the preview, never hidden while the image loads. Start from `GET /v1/styles` → `remembered_finish` (`null` → FULL). Each tap → `POST /v1/tryon/render` with `finish`. On Straight / Micro, hide it and send `full`; it comes back with her last finish. With a scan, the preview is **her** render, not a library image. |
+| **U5** P0 | **74 Make it yours** | START POINT, LENGTH, THICKNESS and RESET do nothing. | Each tap → `PUT /v1/tracing/sessions/{id}/placement` with `{"brow": activeBrow, "start_ew" / "length" / "thickness": value}` or `{"brow": activeBrow, "reset": true}`. Steps and limits come from `placement_controls`. The response is the whole updated guide: replace it and redraw. Debounce 150 ms and drop stale responses (D2). |
+
+---
+
 ## Demo Fixes (Client Feedback)
 
 From the client's test of the latest build, before the live demo. **Every item here is app-side.** The backend fixes for this round are listed at the end (D9) and need the server deploy. Do D1 to D3 first: without them, tracing, the product the client sells, can't be shown.

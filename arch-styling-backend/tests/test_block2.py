@@ -216,13 +216,15 @@ def test_catalogue_and_library(monkeypatch):
     assert om["straight"] is False and om["micro"] is False and om["arch"] is True
     assert [f["id"] for f in cat["finishes"]] == ["full", "ombre"]
     lib = c.get("/v1/library", params={"tone": "medium", "finish": "full"}).json()
-    assert lib["total"] == 24 and lib["pages"] == 6 and lib["manifest_source"] == "convention"
+    assert lib["total"] == 24 and lib["pages"] == 6 and lib["manifest_source"] == "client"   # client manifest v2 (Dec 2026)
     p1 = c.get("/v1/library", params={"tone": "medium", "page": 1}).json()
     assert p1["screen"] == "89" and len(p1["items"]) == 4 and p1["items"][0]["style"] == "arch"
     p6 = c.get("/v1/library", params={"tone": "medium", "page": 6}).json()
     assert p6["screen"] == "94" and p6["items"][-1]["style"] == "rounded"
     img = p1["items"][0]["image"]
-    assert img["path_1254"] == "v1/full/medium/ARCH_Medium_Arch_Understated_1254.webp" and img["url_1254"] is None
+    assert img["path_1254"] == "v1/full/medium/ARCH_Medium_Arch_Understated_1254.webp"
+    # no CDN: served by this server when the files are imported (tools/import_library.py), else no URL
+    assert img["url_1254"] is None or img["url_1254"].endswith("/library/" + img["path_1254"])
     ombre = c.get("/v1/library", params={"tone": "deep", "finish": "ombre"}).json()
     assert ombre["total"] == 18 and not {i["style"] for i in ombre["items"]} & {"straight", "micro"}
     one = c.get("/v1/library", params={"tone": "fair", "style": "sharp"}).json()
