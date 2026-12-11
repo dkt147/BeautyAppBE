@@ -12,7 +12,7 @@ From each image this module finds:
 - the screen-29 tile crop: the whole brow plus a sliver of the lid and
   lash line (client, 9 Dec 2026).
 
-Results are cached on disk next to the images (<LIBRARY_DIR>/_textures).
+Results are cached on disk next to the images (<LIBRARY_CACHE_DIR>/_textures).
 """
 import hashlib
 import json
@@ -193,7 +193,7 @@ def _cache_file(path, twin=None):
             st = os.stat(q)
             parts.append(f"{q}|{st.st_size}|{st.st_mtime_ns}")
     key = hashlib.sha1(("|".join(parts) + TEX_VERSION).encode()).hexdigest()[:16]
-    return config.LIBRARY_DIR / "_textures" / f"{key}.npz"
+    return config.LIBRARY_CACHE_DIR / "_textures" / f"{key}.npz"
 
 
 def _reference(path):

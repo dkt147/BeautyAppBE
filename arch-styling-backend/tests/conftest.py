@@ -6,10 +6,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.environ.setdefault("ARCH_ENV", "dev")
 os.environ.setdefault("ARCH_DATA_DIR", tempfile.mkdtemp(prefix="arch_test_"))
-# the client brow library imported on this machine (tools/import_library.py), if any
-_LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "library")
-if os.path.isdir(_LIB):
-    os.environ.setdefault("ARCH_LIBRARY_DIR", _LIB)
+# reuse this machine's tile / texture cache between runs (the library itself is <repo>/library)
+_CACHE = os.path.join(ROOT, "data", "library_cache")
+if os.path.isdir(os.path.join(ROOT, "data")):
+    os.environ.setdefault("ARCH_LIBRARY_CACHE_DIR", _CACHE)
 # The suite signs up many accounts from one address; rate limits get their own test.
 os.environ.setdefault("ARCH_RATE_LIMITS", "false")
 # Emails are captured synchronously in tests (the background queue has its own test).

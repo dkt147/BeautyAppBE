@@ -8,6 +8,22 @@
 
 The backend side of both is done and tested locally; it ships with the next server deploy (see `BACKEND_HANDOVER.md` section 14). This file is the app side.
 
+## Build 12: what changed after build 11 (11 December 2026)
+
+Build 11 was good work and passes the flow against staging. Two things still failed for the client on a real phone:
+
+| # | Problem | Server | App, build 12 |
+|---|---|---|---|
+| **B1** | 29: picking a skin tone changes nothing | **Server side.** The images never reached the server (they were in a git-ignored folder). They are now tracked in git and arrive with the next deploy. `preview.url` also comes back without `colour`, and `/v1/config` → `library.ok` reports whether the images are present. | **No change needed.** After the deploy, check: tone row → all 8 tiles and the preview change. Optional: if `library.ok` is false, keep the bundled pictures without trying the URLs. |
+| **B2** | The line still moves while she draws on her face | `stabilisation` is now version 2, with firmer numbers | **Implement T1 v2** (below), mainly: **lock the frame while a hand is near her face or a stroke is in progress**, scale and angle from **both outer eye corners**, and ignore one-frame jumps. Read every number from `/strokes`. |
+
+Also:
+- Staging media URLs showing 8010 is a server set-up problem; we're fixing it. Nothing for the app.
+- Please get one **real deep-skin face scan** from the tester to the backend.
+- Test live tracing with a real pencil on a phone, not only on the simulator.
+
+---
+
 Work in this order: **T1 → T2 → T3 → T4 → S1 → S2 → T5.** Older notes in `FRONTEND.md` and `FRONTEND_UI_FIXES.md` still apply. Where they disagree with this file, this file wins.
 
 ---
@@ -58,19 +74,31 @@ Every picture from `POST /v1/tryon/render` (29, 30, 32 to 36, Compare 35b, My Lo
 
 What the client wants, in one line: a still, thin, golden dotted outline sits on each brow; she traces it (1 SHAPE), then fills it (2 FILL); the line turns green on the line, holds her colour in between, and turns red and heavier off the line; then she gets Before / After with a score like "92% Accurate", and Retry or Save.
 
-### T1 · Stop the line from moving (the main complaint)
+### T1 · Stop the line from moving (the main complaint): stabilisation v2
 
-`GET /v1/tracing/sessions/{id}/strokes` now returns a **`stabilisation`** block. Implement exactly this:
+`GET /v1/tracing/sessions/{id}/strokes` → **`stabilisation`** (`version: 2` since 11 December). **Read every number from it; hard-code none.** Implement exactly this:
 
-1. **Anchor** the guide frame only on the **eye corners** (right 133 / 33, left 362 / 263). Steady its angle with the nose bridge (168, 6). **Never anchor on brow landmarks:** they move as she draws, and that is what made the line jump.
-2. **Filter the frame, not the points.** Run a One Euro filter on 4 numbers (origin x, origin y, scale, angle) with `min_cutoff 0.8`, `beta 0.005`, `d_cutoff 1.0`.
-3. **Dead zone.** Keep the last frame until her face moves more than 0.025 eye widths, 2% in scale, or 1.2°. Then ease to the new frame over 120 ms.
-4. **Lock** the outline at BEGIN TRACING.
-5. **Freeze** (don't update the frame) while her hand covers the brow (75e), on PAUSE, and when her face is lost (75c: hide the guide, never let it drift).
-6. **Store her strokes in face space:** each point as `(s_ew, n_ew)` of the active brow, converted back through the smoothed frame each frame. Her lines then stay on her brow when she moves her head.
-7. **Photo mode** (below) never moves at all.
+1. **Anchor:**
+   - The origin of each brow's frame comes from that brow's own eye corners (right 133 / 33, left 362 / 263).
+   - **Scale and angle come from the span between both outer eye corners (33 ↔ 263)**, not from one eye. At BEGIN TRACING, average 10 frames and fix `k = span / active eye width`. After that, eye width = span / k.
+   - The nose bridge (168, 6) steadies the angle.
+   - **Never anchor on brow landmarks.**
+2. **Filter the frame, not the points:** One Euro on origin x, origin y, scale and angle (`filter`: min_cutoff 0.5, beta 0.003, d_cutoff 1.0).
+3. **Dead zone:** keep the last frame until her face moves more than `dead_zone` (0.04 ew, 3%, 2°), then ease to the new frame over `ease_ms` (150).
+4. **Reject jumps:** a new frame more than `reject_jumps.max_step_ew` (0.20) away is a landmark glitch. Ignore it unless it lasts `confirm_ms` (300).
+5. **Lock at BEGIN TRACING.**
+6. **Lock while drawing (new, the fix for "it moves while I draw"):**
+   - The frame doesn't change **at all** while a stroke is in progress, or while Hand Landmarker sees a hand inside her face box grown by 30%. (Build 11 froze only when the hand was over the brow, but a hand anywhere near the eye drags the eye-corner landmarks.)
+   - Release `release_after_ms` (400) after the hand leaves, then update once, and only if the dead zone is exceeded.
+7. **Realign:** if, while locked, her face has moved more than `realign.move_ew` (0.15) for `after_ms` (700), show "Hold still - realigning", then ease once to the new frame.
+8. **Freeze** on PAUSE; when her face is lost (75c), hide the guide and never let it drift.
+9. **Strokes in face space:** store each point as `(s_ew, n_ew)` using the frame in force when it was drawn. Redraw from the current frame.
+10. **Photo mode** never moves.
 
-**Done when:** with her face still, the outline moves less than 1 px over 10 seconds. When she turns her head slightly, the outline follows smoothly in one easing, with no shaking.
+**Done when, on a real phone with a real pencil:**
+- the outline doesn't move at all during a stroke, or while her hand is near her face;
+- with her face still and no hand, it moves less than 1 px over 10 s;
+- a small head turn between strokes is followed in one smooth ease.
 
 ### T2 · The screen (live camera or her photo)
 
@@ -172,7 +200,7 @@ After `/complete` the session is closed (409 on attempts). To trace again, start
 
 - [ ] 29: switching tone changes all 8 tiles and the preview. The tiles show brow + lid sliver, 1.6 : 1, not cropped again.
 - [ ] Try-on pictures are shown untouched (no tint or overlay), and refresh on every change.
-- [ ] Face still for 10 s: the outline doesn't move. A small head turn: it follows smoothly.
+- [ ] Real phone, real pencil: the outline doesn't move during a stroke or with her hand near her face. Face still for 10 s: no movement. A small head turn between strokes: one smooth ease.
 - [ ] Starts on Left; "Left Brow Active"; 1 SHAPE → 2 FILL; "Move to Right".
 - [ ] Green / in between / red with the heavier red line; the magnifier follows the pencil.
 - [ ] Undo, Erase, Reset and Done all work; the colours after pen-up match the server.

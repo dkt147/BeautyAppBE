@@ -4,7 +4,7 @@
 
 1. Writes app/catalogue/data/library_manifest.csv from the client's
    ARCH_Brow_Library_Manifest_v2.csv (source=client, 252 images x 2 sizes).
-2. Copies the WebP files into ARCH_LIBRARY_DIR (default data/library), keeping
+2. Copies the WebP files into ARCH_LIBRARY_DIR (default <repo>/library, tracked in git), keeping
    the client's relative paths (v1/<finish>/<tone>/ARCH_..._1254.webp).
 
 The images are used three ways:
@@ -57,7 +57,7 @@ def main(src):
         w.writerows(rows)
     # tile crops and hair textures are rebuilt from the new images
     for cache in ("_tiles", "_textures", "_previews"):
-        shutil.rmtree(dest / cache, ignore_errors=True)
+        shutil.rmtree(config.LIBRARY_CACHE_DIR / cache, ignore_errors=True)
     print(f"manifest: {len(rows) // 2} images ({len(rows)} rows) -> {config.LIBRARY_MANIFEST}")
     print(f"copied {copied} files into {dest}; missing {len(missing)}")
     for m in missing[:10]:

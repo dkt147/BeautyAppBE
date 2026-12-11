@@ -1,7 +1,7 @@
 # ARCH Backend · Frontend Handover
 
 **For:** the frontend (mobile) team.
-**Handover version:** v12, 10 December 2026 (tracing coach with accuracy score, line stabilisation, client brow library with tone tiles, photographed-hair try-on; section 14, app guide in **`FRONTEND_TRACING_STYLING.md`**). v11, 2 December 2026 (demo fixes: rendering, Compare, tracing placement; section 13). v10.1, 30 November 2026: client review 1 fixes (section 12). **Smart Mirror tracing:** `/strokes` now returns everything the full-screen live tracing needs (section 7.1, "Smart Mirror fields"). The UI build guide for 36a and 73 to 77 is in **`FRONTEND.md`**. v9 (24 November): every backend call for screens 12 to 94 was verified end to end on a real face photo (section 11). It includes the Live Brow Experience Specification, Draft 3.2.
+**Handover version:** v13, 11 December 2026 (build 11 follow-up: brow library now tracked in git so it deploys, library status in `/v1/config`, steadier tracing line (stabilisation v2), staging env fix; section 15). v12, 10 December 2026 (tracing coach with accuracy score, line stabilisation, client brow library with tone tiles, photographed-hair try-on; section 14, app guide in **`FRONTEND_TRACING_STYLING.md`**). v11, 2 December 2026 (demo fixes: rendering, Compare, tracing placement; section 13). v10.1, 30 November 2026: client review 1 fixes (section 12). **Smart Mirror tracing:** `/strokes` now returns everything the full-screen live tracing needs (section 7.1, "Smart Mirror fields"). The UI build guide for 36a and 73 to 77 is in **`FRONTEND.md`**. v9 (24 November): every backend call for screens 12 to 94 was verified end to end on a real face photo (section 11). It includes the Live Brow Experience Specification, Draft 3.2.
 **Deployed?** Partly. Production (8010) runs the Round 6 code: `/strokes`, the item 16 and 24 fixes, and both iOS app ids. Staging (8011) still runs code from before 19 November, so `/strokes` answers 404 there. The 23 November changes in section 10 are on neither port yet. Section 10.3 lists the deploy steps; **read 11.3 before the client's TestFlight test.**
 **Sources:** ARCH Visual Screen Map (30 October 2026), `docs/SCREEN_API_MAP.md`, `API-STATUS.md` and the client's Draft 3.2 change list.
 
@@ -811,9 +811,92 @@ The app-side guide is **`FRONTEND_TRACING_STYLING.md`**.
 
 **Deploy (staging first, then production 8010):**
 1. Pull the code.
-2. Run `tools/import_library.py` on the server with the client's `brow-styles` folder, or copy `data/library/` across. Set `ARCH_LIBRARY_DIR` if the library lives elsewhere, and `ARCH_LIBRARY_CDN_BASE` if it goes on a CDN.
+2. ~~Run `tools/import_library.py` on the server~~ Superseded by 15.1: the library is now in git (`library/`), so `git pull` brings it.
 3. Restart. Renders redraw automatically (`r5`).
 4. Smoke test:
    - `GET /v1/styles?tone=deep` (tile URLs end in `.webp` and open);
    - one `POST /v1/tryon/render`;
    - one `/strokes`, `/attempts` and `/result` on a test account.
+
+
+---
+
+## 15. Build 11 follow-up (11 December 2026)
+
+App build 1.0.0 (11) implements `FRONTEND_TRACING_STYLING.md` and passes the full flow against staging. Its handoff reported one blocker, the brow library. On a phone, the client side also still saw two problems:
+- screen 29 didn't change when she picked a skin tone;
+- the tracing line still moved while she drew on her face.
+
+### 15.1 Screen 29 doesn't change with skin tone: the library never reached the server
+
+**Measured on 11 December:**
+- `GET /library/tiles/v1/full/deep/arch.webp` and the original images return **404 on both 8010 and 8011**;
+- `/v1/styles` returns `tile.url: null` (and `preview.url: null` without `colour`).
+
+**Cause:** the 252 images were imported into `data/library`, and `data/` is git-ignored, so `git pull` never brought them. The code was deployed; the images weren't. With no images, every tile is `null` and the app keeps its bundled pictures. That's why the tone row "does nothing".
+
+| Fix | Detail |
+|---|---|
+| Library tracked in git | The 504 WebP files (252 images × 1254 / 512 px, 66 MB) are now in **`library/v1/...`** in the repo. `ARCH_LIBRARY_DIR` defaults to `<repo>/library`, so a normal `git pull` deploys them. `tools/import_library.py` writes there too, so a refreshed client set means re-import, commit, pull. |
+| Caches split out | Tile crops, recoloured previews and hair textures now go in `ARCH_LIBRARY_CACHE_DIR` (default `data/library_cache`, not tracked; rebuilt on demand). |
+| Library status | `GET /v1/config` → `library: {source, expected, present, ok, cdn}`. After the deploy it must read `expected 504, present 504, ok true`. At start-up the server logs an **error** if any image is missing. |
+| No dead URLs | When the library is missing, `preview` is `null` (it used to hand out a recolour URL that answered 404). With the library present, `preview.url` comes back **without `colour`** (the Dark Brown original). |
+
+**Deploy check** (from the app team's handoff):
+```bash
+curl -s -o /dev/null -w "%{http_code} %{content_type}\n" http://2.25.159.7:8011/library/tiles/v1/full/deep/arch.webp   # 200 image/webp
+curl -s http://2.25.159.7:8011/v1/config | python3 -c "import sys,json;print(json.load(sys.stdin)['library'])"     # ok: True
+```
+The app switches to the tone images as soon as they load; no new app build is needed for 29.
+
+### 15.2 The tracing line still moves while she draws: stabilisation v2
+
+Build 11 keeps the outline still when the face is still (unit tests with heavy noise). On a real face there are two problems:
+- while the pencil hand is near the eye, Face Landmarker pulls the eye-corner points around;
+- one eye's width is a noisy scale.
+
+Build 11 froze only when the hand covered the brow itself. `/strokes` → `stabilisation` is now **version 2**:
+
+| Rule | v1 | v2 |
+|---|---|---|
+| Lock while drawing | Only "hand over the brow" | **The frame doesn't change at all** while a stroke is in progress or a hand is inside her face box (grown by 30%). Released 400 ms after the hand leaves, then one ease, only if the dead zone is exceeded. |
+| Scale and angle | One eye's corners | The span between both outer eye corners (33 ↔ 263): about 2.5× longer, so about 2.5× less noise. The ratio to her eye width is fixed at BEGIN. |
+| One-frame jumps | Followed | Ignored if more than 0.20 ew, unless they last 300 ms |
+| One Euro | min_cutoff 0.8, beta 0.005 | **0.5, 0.003** |
+| Dead zone | 0.025 ew, 2%, 1.2°, 120 ms | **0.04 ew, 3%, 2°, `ease_ms` 150** |
+| Big move while locked | — | If she moves more than 0.15 ew for 700 ms: show "Hold still - realigning", then one ease |
+
+**Needs a new app build** for the new rules (lock while drawing, both-eye span, jump rejection, realign). The new numbers apply as soon as the app reads them from `/strokes` instead of hard-coding them.
+
+### 15.3 Staging media URLs say 8010
+
+The app team found that on 8011, `photo.url`, `before`, `after`, `traced` and render images all start with `http://2.25.159.7:8010/media/...`, **and they load**.
+- `.env` values never override variables already in the shell (`setdefault`). So if the staging process inherits production's `ARCH_*` settings, it uses production's base URL, and very likely production's **`ARCH_DATA_DIR` and database** too.
+- **`run_staging.sh` now unsets every inherited `ARCH_*`** (except `ARCH_STAGING_PORT`) before loading `.env.staging`.
+
+**On the server, please check:**
+- `.env.staging` has `ARCH_PUBLIC_BASE_URL=http://2.25.159.7:8011` and `ARCH_DATA_DIR=data/staging`;
+- staging is started with `./run_staging.sh`;
+- if staging was writing to production's `data/arch.db`, the testers' accounts are in the production database.
+
+### 15.4 Answers to the app team's questions
+
+| Question | Answer |
+|---|---|
+| Preview without a colour | Fixed by 15.1: `preview.url` is the Dark Brown original when `colour` is left out. |
+| Staging media host | 15.3. |
+| Score on screen | Keep showing `label`, following the 9 December spec. If the client wants it hidden, the app stops showing it; no server change needed. |
+| Live tolerance | Kept at 1.5 / 2.5 mm, `hold_ms` as before. If testers see flicker, we'll widen them on the server (`TRACING_TOLERANCE`); the app reads them. |
+| Deep skin | Still not checked; neither team has a deep-skin face photo. Please send one real scan from the tester. |
+| White outlines | Noted: from the app's own `assets/dev/test_face.jpg`. |
+
+**Tests:** 4 new in `tests/test_coach_and_library.py` cover:
+- the library tracked in git (504 files);
+- `/v1/config` library status;
+- tiles and preview without `colour` for a guest;
+- nulls (never 404 URLs) when the library is missing;
+- stabilisation v2.
+
+Suite: **182 passed** with `ARCH_TEST_PHOTO`; 152 passed and 30 skipped without it.
+
+**Deploy:** `git pull` (it now brings `library/`), restart production and staging (staging with `./run_staging.sh`), then run the two checks in 15.1.

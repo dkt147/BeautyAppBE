@@ -162,6 +162,9 @@ def preview(tone, style, intensity, finish="full", colour=None):
     colour = colour or LIBRARY_COLOUR
     if colour not in C.COLOUR_BY_ID:
         raise ApiError("VALIDATION_ERROR", f"Unknown colour '{colour}'.", 422)
+    from app.rendering import library_brow as LB
+    if not img["url_1254"] or (colour != LIBRARY_COLOUR and not LB.library_path(f, tone, style, intensity)):
+        return None                       # file not on this server: the app keeps its own picture
     if colour == LIBRARY_COLOUR:
         url = img["url_1254"]
     else:
@@ -172,13 +175,24 @@ def preview(tone, style, intensity, finish="full", colour=None):
             "recoloured": colour != LIBRARY_COLOUR}
 
 
+def status():
+    """Is every image in the manifest on this server? (GET /v1/config ->
+    library, and a warning at start-up.) ok=false is why tiles and previews
+    come back null and /library/... answers 404."""
+    items, source = manifest()
+    paths = sorted({p for it in items.values() for p in (it.get("1254"), it.get("512")) if p})
+    present = sum(1 for p in paths if (config.LIBRARY_DIR / p).exists())
+    return {"source": source, "expected": len(paths), "present": present,
+            "ok": bool(paths) and present == len(paths), "cdn": bool(config.LIBRARY_CDN_BASE)}
+
+
 def styles_for_tone(tone, finish="full", intensity="defined", colour=None):
     return {s: {"supports_ombre": C.SUPPORTS_OMBRE[s], "tile": tile(tone, s, finish),
                 "preview": preview(tone, s, intensity, finish, colour)} for s in C.STYLE_ORDER}
 
 
 def _cached(kind, key, build):
-    path = config.LIBRARY_DIR / kind / key
+    path = config.LIBRARY_CACHE_DIR / kind / key
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         data = build()
@@ -189,7 +203,7 @@ def _cached(kind, key, build):
 
 
 def tile_file(version, finish, tone, style):
-    """Cropped tile, WebP, cached under LIBRARY_DIR/_tiles."""
+    """Cropped tile, WebP, cached under LIBRARY_CACHE_DIR/_tiles."""
     import cv2
     from app.rendering import library_brow as LB
     if (finish, tone, style) != (_finish_for(style, finish), tone, style) or tone not in C.SKIN_TONE_BY_ID:

@@ -44,6 +44,7 @@ def app_config():
             "media_url_minutes": config.MEDIA_URL_MINUTES,
             "tracing_tolerance": config.TRACING_TOLERANCE,
             "tracing_feedback": _tracing_feedback(),
+            "library": _library_status(),
             "error_routes": C.ERROR_ROUTES}
 
 
@@ -112,6 +113,11 @@ def scan_debug(scan_id: str, style: str = Query(None), user: User = Depends(curr
 @router.get("/live", include_in_schema=False, dependencies=[Depends(dev_only)])
 def live_page():
     return FileResponse(config.ROOT / "app" / "static" / "live_test.html")
+
+
+def _library_status():
+    from app.services import library_service as LS
+    return LS.status()
 
 
 def _tracing_feedback():

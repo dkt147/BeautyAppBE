@@ -392,22 +392,48 @@ def feedback():
     }
 
 
-# Client, demo 9 Dec: "the line moves again and again". The guide must sit
-# still on her brow. These are the settings the app uses; see FRONTEND_TRACING_STYLING.md.
+# Client, demo 9 Dec and again on build 11 (11 Dec): "the line moves again and
+# again while I draw". Build 11 is steady with a still face, but while the pencil
+# hand is near the eye the eye-corner landmarks get pulled around, and one eye's
+# width is a noisy scale. Version 2: lock the frame for as long as her hand is in
+# front of her face, take scale and angle from both outer eye corners, ignore
+# one-frame jumps, firmer filter and dead zone. See FRONTEND_TRACING_STYLING.md T1.
 STABILISATION = {
+    "version": 2,
     "anchor_landmarks": {"right": {"inner": 133, "outer": 33}, "left": {"inner": 362, "outer": 263},
-                         "rotation_reference": [168, 6], "why": "eye corners place the frame; the nose "
-                         "bridge steadies its angle. Never anchor on brow landmarks (they move as she draws)."},
+                         "rotation_reference": [168, 6],
+                         "scale_and_angle_from": {
+                             "landmarks": [33, 263],
+                             "rule": "at BEGIN TRACING, average 10 frames and fix k = (33-263 span) / (active eye "
+                                     "width). After that, eye width = span / k and the angle = the span's angle",
+                             "why": "the span is about 2.5x one eye's width, so its noise is about 2.5x smaller"},
+                         "origin_from": "the active brow's own eye corners (midpoint)",
+                         "why": "eye corners place the frame; the nose bridge steadies its angle. Never anchor on "
+                                "brow landmarks (they move as she draws)."},
     "filter": {"type": "one_euro", "applied_to": "the frame (origin x, origin y, scale, angle), not to each point",
-               "min_cutoff": 0.8, "beta": 0.005, "d_cutoff": 1.0},
-    "dead_zone": {"move_ew": 0.025, "scale_pct": 2.0, "angle_deg": 1.2,
+               "min_cutoff": 0.5, "beta": 0.003, "d_cutoff": 1.0},
+    "dead_zone": {"move_ew": 0.04, "scale_pct": 3.0, "angle_deg": 2.0, "ease_ms": 150,
                   "rule": "keep the last frame until her face moves more than this; then ease to the new "
-                          "frame over 120 ms"},
+                          "frame over ease_ms"},
+    "reject_jumps": {"max_step_ew": 0.20, "confirm_ms": 300,
+                     "rule": "a new frame more than max_step_ew from the current one is a landmark glitch: "
+                             "ignore it unless it lasts confirm_ms"},
     "lock_on_begin_tracing": True,
+    "lock_while_drawing": {"enabled": True,
+                           "when": ["a stroke is in progress (pencil / finger down)",
+                                    "Hand Landmarker sees a hand inside her face box grown by 30%"],
+                           "release_after_ms": 400,
+                           "rule": "the frame does not change at all while locked. When released, update only "
+                                   "if the dead zone is exceeded, in one ease"},
+    "realign": {"move_ew": 0.15, "after_ms": 700, "hint": "Hold still - realigning",
+                "rule": "if her face has moved more than move_ew from the locked frame for after_ms, show the "
+                        "hint, then ease once to the new frame (even while locked)"},
     "freeze_when": ["hand over the brow (75e)", "PAUSE", "face lost (75c): hide, do not drift"],
-    "strokes_live_in_face_space": "store every drawn point as (s_ew, n_ew) of the active brow; redraw from "
-                                  "the smoothed frame each frame, so her lines stay on her brow when she moves",
+    "strokes_live_in_face_space": "store every drawn point as (s_ew, n_ew) of the active brow, using the frame "
+                                  "in force when it was drawn; redraw from the current frame each frame, so her "
+                                  "lines stay on her brow when she moves",
     "photo_mode": "tracing on photo.url never moves at all",
+    "server_tunable": "every number here comes from the server; read them from /strokes, never hard-code them",
 }
 
 UI = {

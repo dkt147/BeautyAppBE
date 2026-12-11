@@ -100,10 +100,14 @@ MAX_UPLOAD_MB = float(os.getenv("ARCH_MAX_UPLOAD_MB", "8"))
 LIBRARY_CDN_BASE = os.getenv("ARCH_LIBRARY_CDN_BASE", "").rstrip("/")
 LIBRARY_MANIFEST = Path(os.getenv("ARCH_LIBRARY_MANIFEST",
                                   ROOT / "app" / "catalogue" / "data" / "library_manifest.csv"))
-# The client's WebP files on this server (tools/import_library.py). Used for
-# the 29 tiles / preview (served at /library/... when there is no CDN) and as
-# the real photographed hair in the try-on render. Empty folder = procedural hair.
-LIBRARY_DIR = Path(os.getenv("ARCH_LIBRARY_DIR", DATA_DIR / "library"))
+# The client's WebP files (tools/import_library.py). They are tracked in git
+# under <repo>/library, so a plain `git pull` deploys them (Dec 11: on 8010 and
+# 8011 they lived in the git-ignored data/ folder and never reached the server).
+# Used for the 29 tiles / preview (served at /library/... when there is no CDN)
+# and as the real photographed hair in the try-on render.
+LIBRARY_DIR = Path(os.getenv("ARCH_LIBRARY_DIR", ROOT / "library"))
+# Derived files (tile crops, recoloured previews, hair textures): rebuilt on demand.
+LIBRARY_CACHE_DIR = Path(os.getenv("ARCH_LIBRARY_CACHE_DIR", DATA_DIR / "library_cache"))
 # Try-on hair source: "photo" (the client's library hair, warped to her brow)
 # or "procedural" (drawn strokes). Falls back to procedural when a file is missing.
 RENDER_HAIR = os.getenv("ARCH_RENDER_HAIR", "photo")

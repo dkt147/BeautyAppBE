@@ -1,5 +1,7 @@
 ## NEW (10 Dec 2026): Tracing Coach & Realistic Styling
 
+**11 Dec, build 12:** see "Build 12" at the top of FRONTEND_TRACING_STYLING.md. The tracing line must lock while her hand is near her face (stabilisation v2). Skin-tone tiles start working after the server deploy, with no app change.
+
 After the 9 December demo: the stable guide line, 1 SHAPE → 2 FILL coaching, green / in between / red, the accuracy score with Before / After, tone-based tiles on 29, and photographed-hair try-on. **Read [FRONTEND_TRACING_STYLING.md](FRONTEND_TRACING_STYLING.md) first**; it wins wherever it differs from the sections below.
 
 ---

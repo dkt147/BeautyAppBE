@@ -242,3 +242,43 @@ def test_attempt_validation():
 def test_config_has_feedback_colours():
     f = c.get("/v1/config").json()["tracing_feedback"]
     assert f["on_line"]["colour"] and f["in_between"]["colour"] == "pencil" and f["off_line"]["min_mm"] == 2.5
+
+
+# ------------------------------------------------- build 11 feedback (11 Dec)
+
+def test_library_is_tracked_in_the_repo_so_git_pull_deploys_it():
+    """On 8010 / 8011 the images sat in git-ignored data/ and never arrived."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    assert config.LIBRARY_DIR.resolve() == (config.ROOT / "library").resolve() or os.getenv("ARCH_LIBRARY_DIR")
+    tracked = os.popen(f'git -C "{root}" ls-files library').read().split()
+    assert len([p for p in tracked if p.endswith(".webp")]) == 504
+    assert not str(config.LIBRARY_CACHE_DIR).startswith(str(config.LIBRARY_DIR))
+
+
+@needs_library
+def test_config_reports_library_status_and_preview_needs_no_colour():
+    lib = c.get("/v1/config").json()["library"]
+    assert lib == {"source": "client", "expected": 504, "present": 504, "ok": True, "cdn": False}
+    r = c.get("/v1/styles", params={"tone": "deep", "finish": "full"}).json()   # guest, no colour
+    for s in r["styles"]:
+        assert s["tile"]["url"].endswith(f"/library/tiles/v1/full/deep/{s['id']}.webp")
+        assert s["preview"]["url"] and s["preview"]["url"].endswith("_1254.webp")
+    assert c.get("/library/tiles/v1/full/deep/arch.webp").headers["content-type"] == "image/webp"
+
+
+def test_missing_library_gives_nulls_never_404_urls(monkeypatch, tmp_path):
+    from app.services import library_service as LS
+    monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path)
+    assert LS.status()["ok"] is False and LS.status()["present"] == 0
+    for colour in (None, "chestnut"):
+        assert LS.preview("deep", "arch", "defined", "full", colour) is None
+    assert LS.tile("deep", "arch")["url"] is None
+
+
+def test_stabilisation_v2_locks_while_drawing():
+    from app.services import tracing_service as T
+    st = T.STABILISATION
+    assert st["version"] == 2 and st["lock_while_drawing"]["enabled"]
+    assert st["anchor_landmarks"]["scale_and_angle_from"]["landmarks"] == [33, 263]
+    assert st["dead_zone"]["move_ew"] >= 0.04 and st["dead_zone"]["ease_ms"] == 150
+    assert st["reject_jumps"]["max_step_ew"] > st["dead_zone"]["move_ew"]

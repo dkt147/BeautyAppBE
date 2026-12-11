@@ -3,6 +3,7 @@
 Run:  uvicorn app.main:app --reload --port 8000
 Docs: http://127.0.0.1:8000/docs     Live test: http://127.0.0.1:8000/live
 """
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -20,6 +21,13 @@ from app.routers import (account_routes, auth_routes, dev_routes, library_routes
 @asynccontextmanager
 async def lifespan(_app):
     jobs.start()             # scheduled jobs on production and staging (app/core/jobs.py)
+    from app.services import library_service as _LS
+    _lib = _LS.status()
+    if not _lib["ok"]:
+        logging.getLogger("arch").error(
+            "Brow library incomplete: %s of %s images in %s. Screen 29 tiles / previews will be null "
+            "and renders use procedural hair. Run `git pull` (library/ is tracked) or tools/import_library.py.",
+            _lib["present"], _lib["expected"], config.LIBRARY_DIR)
     yield
     jobs.stop()
 

@@ -12,6 +12,11 @@ else
   source .venv/bin/activate
 fi
 [ -f models/face_landmarker.task ] || python tools/download_model.py
+# Staging takes its settings from .env.staging only. .env values never override
+# variables already in the shell, so drop any ARCH_* inherited from production
+# (Dec 11: staging media URLs came out as :8010; an inherited ARCH_PUBLIC_BASE_URL is the likely cause).
+for v in $(compgen -e | grep '^ARCH_'); do
+  [ "$v" = "ARCH_STAGING_PORT" ] || unset "$v"
+done
 export ARCH_ENV_FILE="$PWD/.env.staging"
-unset ARCH_ENV                      # staging comes from .env.staging
 exec python -m uvicorn app.main:app --host 0.0.0.0 --port "${ARCH_STAGING_PORT:-8011}"
